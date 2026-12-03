@@ -290,6 +290,38 @@ def test_region_detection_uses_real_admin_boundaries():
     assert detect_belarus_region_and_soato(53.9006, 30.3319)[0] == "Могилёвская область"
 
 
+def test_real_district_resolution():
+    from app.services.geo_locator import resolve_district
+
+    # Минск и областные центры — реальные районы внутри города
+    assert resolve_district(53.9000, 27.5600, "Минск") == "Ленинский район"
+    assert resolve_district(52.0975, 23.7341, "Брест") == "Московский район"
+    assert resolve_district(53.1384, 29.2214, "Бобруйск") == "Ленинский район"
+
+    # Города областного подчинения без внутренних районов
+    assert resolve_district(53.1301, 26.0190, "Барановичи") == "г. Барановичи"
+
+    # Районы областей
+    assert resolve_district(52.5336, 24.9780, "") == "Берёзовский район"
+
+
+@pytest.mark.asyncio
+async def test_district_geojson_contains_osm_admin_units():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/geojson/districts")
+        assert resp.status_code == 200
+        features = resp.json()["features"]
+        kinds = {}
+        for feature in features:
+            kind = feature["properties"]["kind"]
+            kinds[kind] = kinds.get(kind, 0) + 1
+        assert kinds["district"] == 118
+        assert kinds["city_district"] == 24
+        assert kinds["city"] == 10
+        assert kinds["city_fallback"] == 5
+
+
 def test_egr_only_active_entities_accepted():
     from app.services.egr_service import (
         is_egr_address_active,
@@ -321,3 +353,39 @@ def test_egr_only_active_entities_accepted():
     assert is_egr_go_active({"cact": "+", "cstate": None, "dto": None})
     assert not is_egr_go_active({"cact": "+", "cstate": "П", "dto": None})
     assert not is_egr_go_active({"cact": "+", "cstate": "И", "dto": None})
+
+
+@pytest.mark.asyncio
+async def test_no_placeholder_city_fallbacks(monkeypatch):
+    from app.models.building import Building
+    from app.services.geo_locator import resolve_city_and_region
+
+    monkeypatch.setattr(settings, "enable_live_reverse_geocoding", False)
+
+    city, region, _ = await resolve_city_and_region(53.7, 27.9)
+    assert city is None
+    assert region
+
+    region_as_city, _, _ = await resolve_city_and_region(
+        53.7, 27.9, raw_city="Минская область"
+    )
+    assert region_as_city is None
+
+    district_as_city, _, _ = await resolve_city_and_region(
+        53.7, 27.9, raw_city="Минский район"
+    )
+    assert district_as_city is None
+
+    real_city, _, _ = await resolve_city_and_region(53.7, 27.9, raw_city="Минск")
+    assert real_city == "Минск"
+
+    region_city_building = Building(
+        address_city="Минская область",
+        address_street="ул. Тестовая",
+        address_housenumber="1",
+    )
+    assert "Минская область" not in region_city_building.full_address
+    assert "ул. Тестовая" in region_city_building.full_address
+
+    no_address_building = Building(address_city="")
+    assert no_address_building.full_address == "—"

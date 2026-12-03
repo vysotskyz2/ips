@@ -6,28 +6,140 @@ const BELARUS_BOUNDS = [
 ];
 
 const BUILDING_TYPE_LABELS = {
-    retail: "Торгово-развлекательный комплекс",
-    office: "Бизнес-центр / Офисное здание",
-    commercial: "Многофункциональное деловое здание",
-    public: "Административно-общественное здание",
-    university: "Учреждение высшего образования",
+    yes: "Здание",
+    true: "Здание",
+    building: "Здание",
+    house: "Жилой дом",
+    detached: "Отдельно стоящий жилой дом",
+    residential: "Жилое здание",
     apartments: "Многоквартирный жилой дом",
-    industrial: "Производственно-складской объект",
-    hospital: "Учреждение здравоохранения",
+    apartment: "Многоквартирный жилой дом",
+    terrace: "Рядовой жилой дом",
+    dormitory: "Общежитие",
+    garage: "Гараж",
+    garages: "Гаражи",
+    carport: "Навес для автомобиля",
+    parking: "Паркинг",
+    parking_garage: "Многоуровневый паркинг",
+    shed: "Сарай / хозяйственная постройка",
+    hut: "Временное строение",
+    greenhouse: "Теплица",
+    barn: "Амбар / склад",
+    farm: "Сельскохозяйственное строение",
+    farm_auxiliary: "Вспомогательное сельхозстроение",
+    stable: "Конюшня",
+    sty: "Свинарник",
+    cowshed: "Коровник",
+    warehouse: "Склад",
+    industrial: "Производственное здание",
+    factory: "Заводское здание",
+    manufacture: "Промышленное здание",
+    commercial: "Коммерческое здание",
+    retail: "Торговое здание",
+    office: "Офисное здание",
+    kiosk: "Киоск",
+    supermarket: "Супермаркет",
+    mall: "Торговый центр",
+    hotel: "Гостиница",
+    church: "Церковь",
+    chapel: "Часовня",
+    cathedral: "Собор",
+    mosque: "Мечеть",
+    synagogue: "Синагога",
+    temple: "Храм",
+    religious: "Религиозное здание",
+    school: "Школа",
+    university: "Университет",
+    college: "Колледж",
+    kindergarten: "Детский сад",
+    hospital: "Больница",
+    clinic: "Поликлиника",
+    doctors: "Медицинское учреждение",
+    gym: "Спортивный зал",
+    sports_hall: "Спортивный зал",
+    sports_centre: "Спортивный комплекс",
+    stadium: "Стадион",
+    swimming_pool: "Бассейн",
+    government: "Государственное учреждение",
+    public: "Общественное здание",
+    civic: "Общественное здание",
+    train_station: "Железнодорожный вокзал",
+    transportation: "Транспортное здание",
+    airport: "Аэровокзал",
+    terminal: "Терминал",
+    hangar: "Ангар",
+    military: "Военное строение",
+    bunker: "Бункер",
+    ruins: "Руины",
+    construction: "Строящееся здание",
+    roof: "Навес / кровля",
+    bridge: "Мост",
+    tower: "Башня",
+    water_tower: "Водонапорная башня",
+    lighthouse: "Маяк",
+    castle: "Замок",
+    fort: "Крепость",
+    museum: "Музей",
+    library: "Библиотека",
+    theatre: "Театр",
+    cinema: "Кинотеатр",
+    community_centre: "Общественный центр",
+    fire_station: "Пожарная часть",
+    police: "Полицейский участок",
+    post_office: "Почтовое отделение",
+    bank: "Банк",
+    service: "Сервисное здание",
+    utility: "Коммунальное строение",
+    transformer_tower: "Трансформаторная подстанция",
+    water_works: "Водонапорное сооружение",
+    sewage_treatment_plant: "Очистные сооружения",
+    silo: "Силос",
+    storage_tank: "Резервуар",
+    digester: "Биогазовый реактор",
+    slaughterhouse: "Бойня",
+    brewery: "Пивоварня",
+    bakery: "Пекарня",
+    data_center: "Дата-центр",
 };
+
+function formatBuildingType(value) {
+    const key = String(value || "").trim();
+    if (!key) return "Здание";
+    return BUILDING_TYPE_LABELS[key] || "Здание";
+}
+
+function aggregateBuildingTypes(data) {
+    const result = {};
+    Object.entries(data || {}).forEach(([key, count]) => {
+        const label = formatBuildingType(key);
+        result[label] = (result[label] || 0) + Number(count || 0);
+    });
+    return result;
+}
 
 let map = null;
 let currentBuilding = null;
 let selectedCategoryFilter = "ALL";
 let is3DEnabled = true;
+let isDistrictsVisible = true;
 let hoverPopup = null;
-let allCatalogBuildings = [];
+let districtPopup = null;
+let journalEntries = [];
+
+let isAreaDrawing = false;
+let areaDrawMode = null;
+let areaRectStart = null;
+let areaRectEnd = null;
+let areaPolygonVertices = [];
+let areaCursorPoint = null;
+let areaPreviousPitch = 45;
+let areaIgnoreClickUntil = 0;
+let areaImportRequestId = 0;
 
 document.addEventListener("DOMContentLoaded", async () => {
     initMap();
     initUIHandlers();
     await loadHeaderStats();
-    await loadCatalogBuildings();
 });
 
 function initMap() {
@@ -49,6 +161,16 @@ function initMap() {
         closeButton: false,
         closeOnClick: false,
         offset: 12,
+    });
+
+    districtPopup = new maplibregl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        offset: 10,
+    });
+
+    map.getCanvas().addEventListener("mouseleave", () => {
+        if (districtPopup) districtPopup.remove();
     });
 
     map.on("mousemove", (e) => {
@@ -77,8 +199,16 @@ async function setupCadastralLayers() {
         maxzoom: 19,
     });
 
-    // 2. GeoJSON-источник зданий для мгновенного отображения и подсветки
-    const buildingsGeoJSON = await fetch("/api/v1/geojson/buildings").then((r) => r.json());
+    // 2. GeoJSON-источники зданий и реальных границ районов РБ
+    const [buildingsGeoJSON, districtsGeoJSON] = await Promise.all([
+        fetch("/api/v1/geojson/buildings").then((r) => r.json()),
+        fetch("/api/v1/geojson/districts").then((r) => r.json()),
+    ]);
+
+    map.addSource("belarus-districts-geojson", {
+        type: "geojson",
+        data: districtsGeoJSON,
+    });
 
     map.addSource("cadastral-buildings-geojson", {
         type: "geojson",
@@ -88,6 +218,91 @@ async function setupCadastralLayers() {
     map.addSource("selected-building-source", {
         type: "geojson",
         data: { type: "FeatureCollection", features: [] },
+    });
+
+    // Города областного подчинения — fallback там, где нет внутренних районов
+    map.addLayer({
+        id: "belarus-cities-fill",
+        type: "fill",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_fallback"],
+        paint: {
+            "fill-color": "#64748b",
+            "fill-opacity": 0.14,
+            "fill-antialias": false,
+        },
+    });
+
+    map.addLayer({
+        id: "belarus-cities-outline",
+        type: "line",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_fallback"],
+        paint: {
+            "line-color": "#64748b",
+            "line-width": 1.4,
+            "line-dasharray": [4, 3],
+            "line-opacity": 0.8,
+            "line-join": "round",
+            "line-cap": "round",
+            "line-blur": 0,
+        },
+    });
+
+    // Реальные границы районов областей (актуальные OSM admin_level=6)
+    map.addLayer({
+        id: "belarus-rayons-fill",
+        type: "fill",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "district"],
+        paint: {
+            "fill-color": ["coalesce", ["get", "fill_color"], "#60a5fa"],
+            "fill-opacity": 0.18,
+            "fill-antialias": false,
+        },
+    });
+
+    map.addLayer({
+        id: "belarus-rayons-outline",
+        type: "line",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "district"],
+        paint: {
+            "line-color": "#94a3b8",
+            "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.2, 12, 2.2],
+            "line-opacity": 0.9,
+            "line-join": "round",
+            "line-cap": "round",
+            "line-blur": 0,
+        },
+    });
+
+    // Реальные границы районов внутри городов (OSM admin_level=9)
+    map.addLayer({
+        id: "belarus-city-districts-fill",
+        type: "fill",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_district"],
+        paint: {
+            "fill-color": ["coalesce", ["get", "fill_color"], "#f59e0b"],
+            "fill-opacity": 0.24,
+            "fill-antialias": false,
+        },
+    });
+
+    map.addLayer({
+        id: "belarus-city-districts-outline",
+        type: "line",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_district"],
+        paint: {
+            "line-color": "#f59e0b",
+            "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.8, 14, 3.0],
+            "line-opacity": 0.95,
+            "line-join": "round",
+            "line-cap": "round",
+            "line-blur": 0,
+        },
     });
 
     // Плоский 2D-слой контуров зданий для точного определения клика по основанию здания (без искажений 3D-экструзии)
@@ -149,6 +364,35 @@ async function setupCadastralLayers() {
         },
     });
 
+    // Источник и слои для выделенной пользователем области (прямоугольник/полигон)
+    map.addSource("area-selection-source", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+    });
+
+    map.addLayer({
+        id: "area-selection-fill",
+        type: "fill",
+        source: "area-selection-source",
+        paint: {
+            "fill-color": "#22d3ee",
+            "fill-opacity": 0.16,
+        },
+    });
+
+    map.addLayer({
+        id: "area-selection-outline",
+        type: "line",
+        source: "area-selection-source",
+        paint: {
+            "line-color": "#22d3ee",
+            "line-width": 2.5,
+            "line-dasharray": [1.5, 1],
+        },
+    });
+
+    registerAreaDrawingEvents();
+
     // Слой точечных маркеров с числом организаций внутри здания (из MVT векторного тайла)
     map.addLayer({
         id: "cadastral-markers-circle",
@@ -186,10 +430,125 @@ async function setupCadastralLayers() {
         },
     });
 
+    // Подписи районов — выше зданий и маркеров
+    map.addLayer({
+        id: "belarus-rayons-labels",
+        type: "symbol",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "district"],
+        minzoom: 7.2,
+        layout: {
+            "text-field": ["coalesce", ["get", "name_ru"], ["get", "shapeName"]],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 7, 9, 10, 12],
+            "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+            "text-allow-overlap": false,
+            "text-padding": 6,
+        },
+        paint: {
+            "text-color": "#e2e8f0",
+            "text-halo-color": "#0f172a",
+            "text-halo-width": 1.5,
+            "text-opacity": 0.92,
+        },
+    });
+
+    map.addLayer({
+        id: "belarus-city-districts-labels",
+        type: "symbol",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_district"],
+        minzoom: 9.5,
+        layout: {
+            "text-field": ["get", "name_ru"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 9.5, 10, 13, 13],
+            "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+            "text-allow-overlap": false,
+            "text-padding": 5,
+        },
+        paint: {
+            "text-color": "#fdba74",
+            "text-halo-color": "#0f172a",
+            "text-halo-width": 1.8,
+            "text-opacity": 0.95,
+        },
+    });
+
+    map.addLayer({
+        id: "belarus-cities-labels",
+        type: "symbol",
+        source: "belarus-districts-geojson",
+        filter: ["==", ["get", "kind"], "city_fallback"],
+        minzoom: 9.5,
+        layout: {
+            "text-field": ["get", "name_ru"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 9.5, 10, 13, 12],
+            "text-font": ["Open Sans Regular", "Arial Unicode MS Regular"],
+            "text-allow-overlap": false,
+            "text-padding": 6,
+        },
+        paint: {
+            "text-color": "#cbd5e1",
+            "text-halo-color": "#0f172a",
+            "text-halo-width": 1.4,
+            "text-opacity": 0.9,
+        },
+    });
+
+    // Подсказка при наведении на район / город
+    const districtFillLayers = [
+        "belarus-city-districts-fill",
+        "belarus-rayons-fill",
+        "belarus-cities-fill",
+    ].filter((layerId) => map.getLayer(layerId));
+
+    map.on("mousemove", (e) => {
+        if (isAreaDrawing) {
+            districtPopup.remove();
+            hoverPopup.remove();
+            return;
+        }
+        if (!districtPopup) return;
+        const buildingHit = map.queryRenderedFeatures(e.point, {
+            layers: ["cadastral-buildings-footprint", "cadastral-markers-circle"],
+        });
+        if (buildingHit.length > 0) {
+            districtPopup.remove();
+            return;
+        }
+        const districtHit = map.queryRenderedFeatures(e.point, {
+            layers: districtFillLayers,
+        });
+        if (!districtHit.length) {
+            districtPopup.remove();
+            return;
+        }
+        const props = districtHit[0].properties || {};
+        const title = props.name_ru || props.shapeName || "Район";
+        let kindLabel = "Район области";
+        if (props.kind === "city_district") {
+            kindLabel = "Район города";
+            if (props.city_ru) kindLabel += ` • ${props.city_ru}`;
+        } else if (props.kind === "city" || props.kind === "city_fallback") {
+            kindLabel = "Город областного подчинения";
+        } else if (props.region_ru) {
+            kindLabel += ` • ${props.region_ru}`;
+        }
+        districtPopup
+            .setLngLat(e.lngLat)
+            .setHTML(
+                `<div>
+                    <strong>${escapeHtml(title)}</strong><br/>
+                    <span style="color:#cbd5e1; font-size:11px;">${escapeHtml(kindLabel)}</span>
+                </div>`
+            )
+            .addTo(map);
+    });
+
     // Наведение курсора на кадастровые здания
     const interactiveLayers = ["cadastral-buildings-footprint", "cadastral-markers-circle"];
     interactiveLayers.forEach((layerId) => {
         map.on("mouseenter", layerId, (e) => {
+            if (isAreaDrawing) return;
             map.getCanvas().style.cursor = "pointer";
             if (e.features && e.features.length > 0) {
                 const props = e.features[0].properties;
@@ -210,6 +569,7 @@ async function setupCadastralLayers() {
         });
 
         map.on("mouseleave", layerId, () => {
+            if (isAreaDrawing) return;
             map.getCanvas().style.cursor = "";
             hoverPopup.remove();
         });
@@ -220,6 +580,7 @@ async function setupCadastralLayers() {
     // 2) Только на обзорных масштабах (< 15) проверяем клик по точечному маркеру
     // 3) Если кликнули по ЛЮБОМУ другому зданию на карте Беларуси — инспектируем его точно по координатам клика!
     map.on("click", async (e) => {
+        if (isAreaDrawing || Date.now() < areaIgnoreClickUntil) return;
         const clickLon = e.lngLat.lng;
         const clickLat = e.lngLat.lat;
 
@@ -295,6 +656,423 @@ function isPointInsideGeoJSON(lon, lat, geometry) {
     return false;
 }
 
+function setAreaSelectionGeometry(geometry) {
+    if (!map || !map.getSource("area-selection-source")) return;
+    map.getSource("area-selection-source").setData(
+        geometry
+            ? {
+                  type: "FeatureCollection",
+                  features: [{ type: "Feature", geometry, properties: {} }],
+              }
+            : { type: "FeatureCollection", features: [] }
+    );
+}
+
+function rectangleAreaGeometry(start, end) {
+    const [x1, y1] = start;
+    const [x2, y2] = end;
+    return {
+        type: "Polygon",
+        coordinates: [[[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]]],
+    };
+}
+
+function buildAreaPreviewGeometry() {
+    if (areaDrawMode === "rectangle" && areaRectStart && areaRectEnd) {
+        return rectangleAreaGeometry(areaRectStart, areaRectEnd);
+    }
+    if (areaDrawMode === "polygon") {
+        const points = areaPolygonVertices.slice();
+        if (areaCursorPoint) points.push(areaCursorPoint);
+        if (points.length < 2) return null;
+        if (points.length < 3) {
+            return { type: "LineString", coordinates: points };
+        }
+        const ring = points.map((p) => [p[0], p[1]]);
+        const first = ring[0];
+        const last = ring[ring.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) {
+            ring.push([first[0], first[1]]);
+        }
+        return { type: "Polygon", coordinates: [ring] };
+    }
+    return null;
+}
+
+function updateAreaPreview() {
+    setAreaSelectionGeometry(buildAreaPreviewGeometry());
+}
+
+function normalizedPolygonVertices() {
+    const vertices = [];
+    for (const point of areaPolygonVertices) {
+        const prev = vertices[vertices.length - 1];
+        if (!prev || Math.abs(prev[0] - point[0]) > 1e-10 || Math.abs(prev[1] - point[1]) > 1e-10) {
+            vertices.push(point);
+        }
+    }
+    if (vertices.length > 1) {
+        const first = vertices[0];
+        const last = vertices[vertices.length - 1];
+        if (Math.abs(first[0] - last[0]) < 1e-10 && Math.abs(first[1] - last[1]) < 1e-10) {
+            vertices.pop();
+        }
+    }
+    return vertices;
+}
+
+function setAreaModeActive(mode) {
+    document.querySelectorAll("[data-area-mode]").forEach((btn) => {
+        btn.classList.toggle("active", Boolean(mode) && btn.dataset.areaMode === mode);
+    });
+}
+
+function setAreaModeButtonsDisabled(disabled) {
+    document.querySelectorAll("[data-area-mode]").forEach((btn) => {
+        btn.disabled = disabled;
+    });
+}
+
+function showAreaHint(text) {    const hint = document.getElementById("area-draw-hint");
+    if (!hint) return;
+    hint.textContent = text;
+    hint.classList.remove("hidden");
+}
+
+function hideAreaHint() {
+    const hint = document.getElementById("area-draw-hint");
+    if (hint) hint.classList.add("hidden");
+}
+
+function restoreAreaMapInteractions() {
+    if (!map) return;
+    map.dragPan.enable();
+    map.boxZoom.enable();
+    map.doubleClickZoom.enable();
+    map.getCanvas().style.cursor = "";
+}
+
+function startAreaDrawing(mode) {
+    if (!map || isAreaDrawing) return;
+    areaImportRequestId += 1;
+    isAreaDrawing = true;
+    areaDrawMode = mode;
+    areaPreviousPitch = map.getPitch();
+    areaRectStart = null;
+    areaRectEnd = null;
+    areaPolygonVertices = [];
+    areaCursorPoint = null;
+    areaIgnoreClickUntil = 0;
+
+    map.dragPan.disable();
+    map.boxZoom.disable();
+    map.doubleClickZoom.disable();
+    map.easeTo({ pitch: 0, duration: 300 });
+    map.getCanvas().style.cursor = "crosshair";
+
+    setAreaSelectionGeometry(null);
+    document.getElementById("building-drawer").classList.add("hidden");
+    document.getElementById("area-stats-panel").classList.add("hidden");
+    document.getElementById("cancel-area-btn").classList.remove("hidden");
+    setAreaModeActive(mode);
+    showAreaHint(
+        mode === "rectangle"
+            ? "Протяните мышью прямоугольник на карте. Esc — отмена."
+            : "Кликайте по вершинам полигона. Двойной клик или Enter — завершить, Esc — отмена."
+    );
+}
+
+function cancelAreaDrawing() {
+    areaImportRequestId += 1;
+    const wasDrawing = isAreaDrawing;
+    isAreaDrawing = false;
+    areaDrawMode = null;
+    areaRectStart = null;
+    areaRectEnd = null;
+    areaPolygonVertices = [];
+    areaCursorPoint = null;
+    restoreAreaMapInteractions();
+    if (wasDrawing && map) map.easeTo({ pitch: areaPreviousPitch, duration: 300 });
+    setAreaSelectionGeometry(null);
+    hideAreaHint();
+    document.getElementById("cancel-area-btn").classList.add("hidden");
+    setAreaModeActive(null);
+}
+
+function finishAreaDrawing(geometry) {
+    if (!geometry) {
+        cancelAreaDrawing();
+        return;
+    }
+    isAreaDrawing = false;
+    areaDrawMode = null;
+    areaRectStart = null;
+    areaRectEnd = null;
+    areaPolygonVertices = [];
+    areaCursorPoint = null;
+    areaIgnoreClickUntil = Date.now() + 450;
+    restoreAreaMapInteractions();
+    if (map) map.easeTo({ pitch: areaPreviousPitch, duration: 300 });
+    setAreaSelectionGeometry(geometry);
+    hideAreaHint();
+    document.getElementById("cancel-area-btn").classList.add("hidden");
+    setAreaModeActive(null);
+    runAreaImport(geometry);
+}
+
+function finishPolygonDrawing() {
+    const vertices = normalizedPolygonVertices();
+    if (vertices.length < 3) {
+        showAreaHint("Для полигона нужно минимум 3 вершины. Продолжайте кликать по карте.");
+        return;
+    }
+    const ring = vertices.map((p) => [p[0], p[1]]);
+    ring.push([vertices[0][0], vertices[0][1]]);
+    finishAreaDrawing({ type: "Polygon", coordinates: [ring] });
+}
+
+function registerAreaDrawingEvents() {
+    if (!map) return;
+
+    map.on("mousedown", (e) => {
+        if (!isAreaDrawing || areaDrawMode !== "rectangle") return;
+        areaRectStart = [e.lngLat.lng, e.lngLat.lat];
+        areaRectEnd = [e.lngLat.lng, e.lngLat.lat];
+        updateAreaPreview();
+    });
+
+    map.on("mousemove", (e) => {
+        if (!isAreaDrawing) return;
+        if (areaDrawMode === "rectangle" && areaRectStart) {
+            areaRectEnd = [e.lngLat.lng, e.lngLat.lat];
+            updateAreaPreview();
+        } else if (areaDrawMode === "polygon" && areaPolygonVertices.length) {
+            areaCursorPoint = [e.lngLat.lng, e.lngLat.lat];
+            updateAreaPreview();
+        }
+    });
+
+    map.on("mouseup", (e) => {
+        if (!isAreaDrawing || areaDrawMode !== "rectangle" || !areaRectStart) return;
+        areaRectEnd = [e.lngLat.lng, e.lngLat.lat];
+        const width = Math.abs(areaRectEnd[0] - areaRectStart[0]);
+        const height = Math.abs(areaRectEnd[1] - areaRectStart[1]);
+        if (width < 1e-5 || height < 1e-5) {
+            showAreaHint("Слишком маленькая область. Протяните прямоугольник большего размера.");
+            areaRectStart = null;
+            areaRectEnd = null;
+            return;
+        }
+        finishAreaDrawing(rectangleAreaGeometry(areaRectStart, areaRectEnd));
+    });
+
+    map.on("click", (e) => {
+        if (!isAreaDrawing || areaDrawMode !== "polygon") return;
+        areaPolygonVertices.push([e.lngLat.lng, e.lngLat.lat]);
+        areaCursorPoint = null;
+        updateAreaPreview();
+    });
+
+    map.on("dblclick", (e) => {
+        if (!isAreaDrawing || areaDrawMode !== "polygon") return;
+        if (e.preventDefault) e.preventDefault();
+        finishPolygonDrawing();
+    });
+
+    document.addEventListener("keydown", (e) => {
+        if (!isAreaDrawing) return;
+        if (e.key === "Enter" && areaDrawMode === "polygon") {
+            e.preventDefault();
+            finishPolygonDrawing();
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelAreaDrawing();
+        }
+    });
+}
+
+async function runAreaImport(geometry) {
+    const panel = document.getElementById("area-stats-panel");
+    const sub = document.getElementById("area-stats-sub");
+    const body = document.getElementById("area-stats-body");
+    const requestId = ++areaImportRequestId;
+
+    document.getElementById("building-drawer").classList.add("hidden");
+    panel.classList.remove("hidden");
+    sub.textContent = "Импорт объектов и расчёт статистики...";
+    body.innerHTML = '<div class="area-stats-loading">Загрузка данных OpenStreetMap и ЕГР РБ...</div>';
+    setAreaModeButtonsDisabled(true);
+
+    try {
+        const resp = await fetch("/api/v1/areas/import-and-stats", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ geometry }),
+        });
+        if (requestId !== areaImportRequestId) return;
+        if (!resp.ok) {
+            let message = "Не удалось выполнить импорт области";
+            try {
+                const errorPayload = await resp.json();
+                if (errorPayload && errorPayload.detail) {
+                    message =
+                        typeof errorPayload.detail === "string"
+                            ? errorPayload.detail
+                            : JSON.stringify(errorPayload.detail);
+                }
+            } catch (err) {
+                console.debug("Ответ с ошибкой не является JSON:", err);
+            }
+            if (requestId !== areaImportRequestId) return;
+            renderAreaError(message);
+            return;
+        }
+        const stats = await resp.json();
+        if (requestId !== areaImportRequestId) return;
+        renderAreaStats(stats);
+        await refreshGeoJSONSources();
+        await loadHeaderStats();
+        await loadJournalEntries();
+    } catch (err) {
+        console.error("Ошибка импорта выделенной области:", err);
+        if (requestId === areaImportRequestId) {
+            renderAreaError(
+                "Сетевая ошибка при импорте области. Проверьте соединение и повторите попытку."
+            );
+        }
+    } finally {
+        setAreaModeButtonsDisabled(false);
+    }
+}
+
+function renderAreaError(message) {
+    document.getElementById("area-stats-panel").classList.remove("hidden");
+    document.getElementById("area-stats-sub").textContent = "Ошибка импорта";
+    document.getElementById("area-stats-body").innerHTML =
+        `<div class="area-warning">${escapeHtml(message)}</div>`;
+}
+
+function formatNumber(value) {
+    return Number(value || 0).toLocaleString("ru-RU");
+}
+
+function formatAreaKm2(value) {
+    return Number(value || 0).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
+}
+
+function renderAreaDict(title, data) {
+    const entries = Object.entries(data || {}).sort((a, b) => Number(b[1]) - Number(a[1]));
+    const content = entries.length
+        ? `<div class="area-list">${entries
+              .map(
+                  ([key, value]) =>
+                      `<div class="area-list-row"><span>${escapeHtml(key)}</span><strong>${formatNumber(
+                          value
+                      )}</strong></div>`
+              )
+              .join("")}</div>`
+        : '<div class="area-empty">Нет данных</div>';
+    return `<section class="area-section"><h3>${escapeHtml(title)}</h3>${content}</section>`;
+}
+
+function renderAreaKv(rows) {
+    return rows
+        .map(
+            ([label, value]) =>
+                `<div class="area-kv"><span>${escapeHtml(label)}</span><strong>${escapeHtml(
+                    String(value)
+                )}</strong></div>`
+        )
+        .join("");
+}
+
+function renderAreaStats(stats, savedAt = null) {
+    const counters = stats.import_stats || {};
+    const scopeLabel = stats.data_scope === "full" ? "полные данные" : "частичные данные";
+    const savedLabel = savedAt || stats.journal_created_at;
+    const subParts = [
+        `${formatAreaKm2(stats.area_km2)} км²`,
+        scopeLabel,
+    ];
+    if (savedLabel) subParts.push(`сохранено ${formatDateTime(savedLabel)}`);
+    document.getElementById("area-stats-sub").textContent = subParts.join(" • ");
+
+    const warnings = (stats.warnings || [])
+        .map((warning) => `<div class="area-warning">${escapeHtml(warning)}</div>`)
+        .join("");
+    const typesByRussianLabel = aggregateBuildingTypes(stats.buildings_by_type);
+
+    const body = document.getElementById("area-stats-body");
+    body.innerHTML = `
+        <div class="area-stat-grid">
+            <div class="area-stat-card"><span>Площадь области</span><strong>${formatAreaKm2(
+                stats.area_km2
+            )} км²</strong></div>
+            <div class="area-stat-card"><span>Зданий в БД</span><strong>${formatNumber(
+                stats.buildings_total
+            )}</strong></div>
+            <div class="area-stat-card"><span>Организаций</span><strong>${formatNumber(
+                stats.organizations_total
+            )}</strong></div>
+            <div class="area-stat-card"><span>ЕГР: действующие</span><strong>${formatNumber(
+                stats.egr_active
+            )}</strong></div>
+        </div>
+        ${warnings ? `<div class="area-warning-list">${warnings}</div>` : ""}
+        <section class="area-section">
+            <h3>Импорт из OpenStreetMap</h3>
+            ${renderAreaKv([
+                ["Добавлено зданий", formatNumber(counters.buildings_added)],
+                ["Обновлено зданий", formatNumber(counters.buildings_updated)],
+                ["Добавлено организаций", formatNumber(counters.organizations_added)],
+                ["Запрошено тайлов OSM", formatNumber(counters.tiles_requested)],
+                ["Успешно загружено тайлов", formatNumber(counters.tiles_ok)],
+                ["Ошибок загрузки тайлов", formatNumber(counters.tiles_failed)],
+            ])}
+        </section>
+        <section class="area-section">
+            <h3>Здания</h3>
+            ${renderAreaKv([
+                ["Всего зданий", formatNumber(stats.buildings_total)],
+                ["С организациями", formatNumber(stats.buildings_with_organizations)],
+                ["Без организаций", formatNumber(stats.buildings_without_organizations)],
+            ])}
+            <div class="area-list-title">Типы зданий</div>
+            <div class="area-list">
+                ${Object.entries(typesByRussianLabel)
+                    .sort((a, b) => Number(b[1]) - Number(a[1]))
+                    .map(
+                        ([key, value]) =>
+                            `<div class="area-list-row"><span>${escapeHtml(
+                                key
+                            )}</span><strong>${formatNumber(value)}</strong></div>`
+                    )
+                    .join("")}
+            </div>
+        </section>
+        <section class="area-section">
+            <h3>Организации по источникам</h3>
+            ${renderAreaKv([
+                ["Всего организаций", formatNumber(stats.organizations_total)],
+                ["OpenStreetMap", formatNumber(stats.organizations_osm)],
+                ["ЕГР РБ", formatNumber(stats.organizations_egr)],
+                ["Прочие источники", formatNumber(stats.organizations_other)],
+            ])}
+        </section>
+        ${renderAreaDict("Организации по категориям", stats.organizations_by_category)}
+        <section class="area-section">
+            <h3>Статусы ЕГР РБ</h3>
+            ${renderAreaKv([
+                ["Действующие", formatNumber(stats.egr_active)],
+                ["Исключённые", formatNumber(stats.egr_excluded)],
+                ["Прочие статусы", formatNumber(stats.egr_other)],
+            ])}
+        </section>
+        ${renderAreaDict("Здания по городам", stats.buildings_by_city)}
+        ${renderAreaDict("Здания по районам", stats.buildings_by_district)}
+    `;
+}
+
 async function selectBuildingById(buildingId, flyToBuilding = true) {
     try {
         const resp = await fetch(`/api/v1/buildings/${buildingId}`);
@@ -315,7 +1093,6 @@ async function inspectBuildingAtCoords(lat, lon, props = {}, geometry = null) {
             street: props["addr:street"] || props.street || null,
             housenumber: props["addr:housenumber"] || props.housenumber || null,
             city: props["addr:city"] || props.city || null,
-            floors: props.render_height ? Math.max(1, Math.round(Number(props.render_height) / 3.5)) : null,
             building_type: props.building || props.class || null,
             osm_id: null,
             geometry: geometry,
@@ -352,6 +1129,9 @@ function renderBuildingDrawer(building, shouldFly = true) {
     selectedCategoryFilter = "ALL";
     document.getElementById("inner-org-search").value = "";
 
+    const areaPanel = document.getElementById("area-stats-panel");
+    if (areaPanel) areaPanel.classList.add("hidden");
+
     const drawer = document.getElementById("building-drawer");
     drawer.classList.remove("hidden");
 
@@ -378,8 +1158,9 @@ function renderBuildingDrawer(building, shouldFly = true) {
         });
     }
 
-    document.getElementById("b-type-badge").textContent =
-        BUILDING_TYPE_LABELS[building.building_type] || "Капитальное строение";
+    document.getElementById("b-type-badge").textContent = formatBuildingType(
+        building.building_type
+    );
     document.getElementById("b-city-badge").textContent = formatCityLabel(building.address_city);
     document.getElementById("b-title").textContent = building.name || building.full_address;
     document.getElementById("b-address").textContent = building.full_address;
@@ -466,14 +1247,24 @@ function renderOrganizationsList() {
         const floorRoom = [org.floor, org.room].filter(Boolean).join(", ") || "этаж не указан";
         const metaSource = (org.metadata_json && org.metadata_json.source) || "OpenStreetMap / ЕГР РБ";
         const isEgr = metaSource.toLowerCase().includes("егр");
+        const egrStatus = (org.metadata_json && org.metadata_json.status) || "";
+        const isExcluded = /исключ|прекращ|ликвид/i.test(egrStatus);
         const sourceTagHtml = isEgr
-            ? `<span style="color:#34d399; font-size:10.5px; font-weight:600;">✓ ЕГР РБ (Действующий)</span>`
+            ? `<span style="color:${isExcluded ? "#f97316" : "#34d399"}; font-size:10.5px; font-weight:600;">${isExcluded ? "✕" : "✓"} ЕГР РБ: ${escapeHtml(
+                  egrStatus || "статус не указан"
+              )}</span>`
             : `<span style="color:#94a3b8; font-size:10.5px;">OSM РБ</span>`;
         const websiteHtml = org.website
             ? `<a href="${escapeHtml(org.website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(
                   org.website.replace(/^https?:\/\//, "")
               )}</a>`
             : "—";
+        const egrLinkHtml =
+            org.unp && /^\d+$/.test(String(org.unp))
+                ? `<a class="org-egr-link" href="https://egr.gov.by/egrmobile/information?pan=${encodeURIComponent(
+                      org.unp
+                  )}" target="_blank" rel="noopener noreferrer">Доп. информация ↗</a>`
+                : "";
 
         card.innerHTML = `
             <div class="org-card-top">
@@ -490,6 +1281,7 @@ function renderOrganizationsList() {
                 <div class="org-detail-item">УНП: <strong>${escapeHtml(org.unp || "—")}</strong></div>
                 <div class="org-detail-item">Тел.: <strong>${escapeHtml(org.phone || "—")}</strong></div>
                 <div class="org-detail-item">Сайт: ${websiteHtml}</div>
+                ${egrLinkHtml ? `<div class="org-detail-item org-egr-action">ЕГР: ${egrLinkHtml}</div>` : ""}
             </div>
         `;
         listEl.appendChild(card);
@@ -500,9 +1292,10 @@ function renderObjectPassport(b) {
     const bDl = document.getElementById("building-passport-dl");
     const rows = [
         ["Наименование", b.name || "—"],
-        ["Тип строения (OSM)", b.building_type || "—"],
+        ["Тип строения (OSM)", formatBuildingType(b.building_type)],
         ["OSM ID", b.osm_id || "—"],
         ["Область / Регион", b.address_region || "—"],
+        ["Район", b.address_district || "—"],
         ["Адрес объекта", b.full_address],
         ["Почтовый индекс", b.postal_code || "—"],
         ["Количество этажей", b.floors > 0 ? `${b.floors}` : "—"],
@@ -530,40 +1323,126 @@ async function loadHeaderStats() {
     }
 }
 
-async function loadCatalogBuildings(city = "") {
+async function loadJournalEntries() {
     try {
-        const url = city
-            ? `/api/v1/geojson/buildings?city=${encodeURIComponent(city)}`
-            : "/api/v1/geojson/buildings";
-        const resp = await fetch(url);
+        const resp = await fetch("/api/v1/areas/journal?limit=100");
         if (!resp.ok) return;
-        const fc = await resp.json();
-        allCatalogBuildings = fc.features || [];
-        renderCatalogList();
+        journalEntries = await resp.json();
+        renderJournalList();
     } catch (e) {
-        console.error("Ошибка загрузки реестра:", e);
+        console.error("Не удалось загрузить журнал областей:", e);
     }
 }
 
-function renderCatalogList() {
-    const listEl = document.getElementById("catalog-list");
+function renderJournalList() {
+    const listEl = document.getElementById("journal-list");
+    if (!listEl) return;
     listEl.innerHTML = "";
 
-    allCatalogBuildings.forEach((feat) => {
-        const p = feat.properties;
-        const card = document.createElement("div");
-        card.className = "catalog-card";
-        card.innerHTML = `
-            <div class="catalog-card-title">${escapeHtml(p.name)}</div>
-            <div class="catalog-card-meta">
-                <span>${escapeHtml(formatCityLabel(p.address_city))}</span>
-                <span style="color:#34d399; font-weight:600;">Орг.: ${p.org_count}</span>
+    if (!journalEntries.length) {
+        listEl.innerHTML = `
+            <div class="journal-empty">
+                Журнал пока пуст.<br/>
+                Выделите прямоугольник или полигон — статистика сохранится автоматически.
             </div>
         `;
-        card.onclick = () => {
-            selectBuildingById(p.id, true);
-        };
+        return;
+    }
+
+    journalEntries.forEach((entry) => {
+        const card = document.createElement("div");
+        card.className = "journal-card";
+        card.innerHTML = `
+            <div class="journal-card-title">${escapeHtml(formatDateTime(entry.created_at))}</div>
+            <div class="journal-card-meta">
+                <span>Площадь: <strong>${formatAreaKm2(entry.area_km2)} км²</strong></span>
+                <span>Зданий: <strong>${formatNumber(entry.buildings_total)}</strong></span>
+                <span>Орг.: <strong>${formatNumber(entry.organizations_total)}</strong></span>
+            </div>
+            <div class="journal-card-actions">
+                <button type="button" class="journal-delete-btn">Удалить</button>
+            </div>
+        `;
+        card.addEventListener("click", () => {
+            openJournalEntry(entry.id);
+        });
+        card.querySelector(".journal-delete-btn").addEventListener("click", async (event) => {
+            event.stopPropagation();
+            await deleteJournalEntry(entry.id);
+        });
         listEl.appendChild(card);
+    });
+}
+
+async function openJournalEntry(entryId) {
+    if (isAreaDrawing) cancelAreaDrawing();
+    try {
+        const resp = await fetch(`/api/v1/areas/journal/${entryId}`);
+        if (!resp.ok) return;
+        const entry = await resp.json();
+
+        document.getElementById("building-drawer").classList.add("hidden");
+        document.getElementById("cancel-area-btn").classList.add("hidden");
+        document.getElementById("area-stats-panel").classList.remove("hidden");
+        setAreaModeActive(null);
+        setAreaSelectionGeometry(entry.geometry);
+        fitAreaGeometry(entry.geometry);
+        renderAreaStats(entry.stats, entry.created_at);
+    } catch (e) {
+        console.error("Не удалось открыть запись журнала:", e);
+    }
+}
+
+async function deleteJournalEntry(entryId) {
+    if (!window.confirm("Удалить сохранённую область из журнала?")) return;
+    try {
+        const resp = await fetch(`/api/v1/areas/journal/${entryId}`, { method: "DELETE" });
+        if (!resp.ok) return;
+        await loadJournalEntries();
+    } catch (e) {
+        console.error("Не удалось удалить запись журнала:", e);
+    }
+}
+
+function flattenGeometryCoordinates(geometry, output = []) {
+    if (!geometry || !geometry.coordinates) return output;
+    if (geometry.type === "Polygon") {
+        geometry.coordinates.forEach((ring) => ring.forEach((point) => output.push(point)));
+    } else if (geometry.type === "MultiPolygon") {
+        geometry.coordinates.forEach((polygon) =>
+            polygon.forEach((ring) => ring.forEach((point) => output.push(point)))
+        );
+    } else if (geometry.type === "LineString") {
+        geometry.coordinates.forEach((point) => output.push(point));
+    }
+    return output;
+}
+
+function fitAreaGeometry(geometry) {
+    if (!map) return;
+    const coordinates = flattenGeometryCoordinates(geometry);
+    if (!coordinates.length) return;
+    const bounds = new maplibregl.LngLatBounds();
+    coordinates.forEach(([lon, lat]) => bounds.extend([lon, lat]));
+    if (bounds.isEmpty()) return;
+    map.fitBounds(bounds, {
+        padding: 80,
+        maxZoom: 17,
+        duration: 900,
+        pitch: 0,
+    });
+}
+
+function formatDateTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
     });
 }
 
@@ -600,21 +1479,63 @@ function initUIHandlers() {
         }
     });
 
-    // Панель реестра объектов
-    const catalogPanel = document.getElementById("catalog-panel");
-    const btnCatalog = document.getElementById("toggle-catalog-btn");
-    btnCatalog.addEventListener("click", () => {
-        const isHidden = catalogPanel.classList.toggle("hidden");
-        btnCatalog.classList.toggle("active", !isHidden);
+    // Переключение видимости реальных границ районов РБ
+    const btnDistricts = document.getElementById("toggle-districts-btn");
+    btnDistricts.addEventListener("click", () => {
+        isDistrictsVisible = !isDistrictsVisible;
+        btnDistricts.classList.toggle("active", isDistrictsVisible);
+        const vis = isDistrictsVisible ? "visible" : "none";
+        if (map) {
+            [
+                "belarus-cities-fill",
+                "belarus-cities-outline",
+                "belarus-rayons-fill",
+                "belarus-rayons-outline",
+                "belarus-city-districts-fill",
+                "belarus-city-districts-outline",
+                "belarus-rayons-labels",
+                "belarus-city-districts-labels",
+                "belarus-cities-labels",
+            ].forEach(
+                (layerId) => {
+                    if (map.getLayer(layerId)) {
+                        map.setLayoutProperty(layerId, "visibility", vis);
+                    }
+                }
+            );
+        }
     });
 
-    document.getElementById("close-catalog-btn").addEventListener("click", () => {
-        catalogPanel.classList.add("hidden");
-        btnCatalog.classList.remove("active");
+    // Журнал сохранённых областей
+    const journalPanel = document.getElementById("journal-panel");
+    const btnJournal = document.getElementById("toggle-journal-btn");
+    btnJournal.addEventListener("click", async () => {
+        const isHidden = journalPanel.classList.toggle("hidden");
+        btnJournal.classList.toggle("active", !isHidden);
+        if (!isHidden) await loadJournalEntries();
     });
 
-    document.getElementById("catalog-city-filter").addEventListener("change", (e) => {
-        loadCatalogBuildings(e.target.value);
+    document.getElementById("close-journal-btn").addEventListener("click", () => {
+        journalPanel.classList.add("hidden");
+        btnJournal.classList.remove("active");
+    });
+
+    // Выделение области и аналитика
+    document.querySelectorAll("[data-area-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (isAreaDrawing) cancelAreaDrawing();
+            startAreaDrawing(btn.dataset.areaMode);
+        });
+    });
+
+    document.getElementById("cancel-area-btn").addEventListener("click", () => {
+        document.getElementById("area-stats-panel").classList.add("hidden");
+        cancelAreaDrawing();
+    });
+
+    document.getElementById("close-area-stats-btn").addEventListener("click", () => {
+        document.getElementById("area-stats-panel").classList.add("hidden");
+        cancelAreaDrawing();
     });
 
     // Закрытие карточки здания
@@ -738,8 +1659,11 @@ async function executeGlobalSearch(query) {
 
 function formatCityLabel(city) {
     const value = String(city || "").trim();
-    if (!value) return "Республика Беларусь";
-    if (/^(г\.|город)\s/i.test(value) || /(область|район)$/i.test(value)) {
+    if (!value || value === "—" || value === "-") return "—";
+    const lower = value.toLowerCase();
+    if (lower === "республика беларусь" || lower === "рб" || lower === "беларусь") return "—";
+    if (/(область|район)$/i.test(value)) return "—";
+    if (/^(г\.|город)\s/i.test(value)) {
         return value;
     }
     return `г. ${value}`;

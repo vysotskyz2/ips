@@ -15,7 +15,6 @@
                 <div class="brand-emblem" title="Кадастровая карта Республики Беларусь">РБ</div>
                 <div class="brand-titles">
                     <h1>Кадастровая карта Республики Беларусь</h1>
-                    <span class="brand-subtitle">Здания и организации на данных OpenStreetMap и ЕГР РБ</span>
                 </div>
             </div>
 
@@ -67,8 +66,23 @@
                 <button id="toggle-3d-btn" class="layer-toggle-btn active" title="Переключить 3D-экструзию зданий по этажности">
                     3D Здания
                 </button>
-                <button id="toggle-catalog-btn" class="layer-toggle-btn" title="Открыть реестр объектов">
-                    Реестр объектов
+                <button id="toggle-districts-btn" class="layer-toggle-btn active" title="Показать/скрыть реальные границы районов РБ">
+                    Районы
+                </button>
+                <div class="area-draw-controls">
+                    <span class="toolbar-label">Область:</span>
+                    <button id="area-rectangle-btn" type="button" class="layer-toggle-btn area-mode-btn" data-area-mode="rectangle" title="Протянуть прямоугольник на карте">
+                        Прямоугольник
+                    </button>
+                    <button id="area-polygon-btn" type="button" class="layer-toggle-btn area-mode-btn" data-area-mode="polygon" title="Кликайте по вершинам, двойной клик или Enter — завершить">
+                        Полигон
+                    </button>
+                    <button id="cancel-area-btn" type="button" class="layer-toggle-btn area-cancel-btn hidden" title="Отменить выделение">
+                        Отмена
+                    </button>
+                </div>
+                <button id="toggle-journal-btn" class="layer-toggle-btn" title="Сохранённые области и статистика">
+                    Журнал областей
                 </button>
             </div>
         </div>
@@ -101,8 +115,20 @@
                         <span class="swatch swatch-university"></span>
                         <span>Университеты и наука</span>
                     </div>
+                    <div class="legend-item">
+                        <span class="swatch swatch-district"></span>
+                        <span>Районы областей</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="swatch swatch-city-district"></span>
+                        <span>Районы внутри городов</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="swatch swatch-city"></span>
+                        <span>Города областного подчинения</span>
+                    </div>
                     <div class="legend-hint">
-                        Нажмите на <strong>любое здание</strong> на карте РБ для просмотра характеристик объекта и списка организаций внутри. Данные: OpenStreetMap, организации — OSM и ЕГР РБ.
+                        Нажмите на <strong>любое здание</strong> на карте РБ для просмотра характеристик объекта и списка организаций внутри.
                     </div>
                 </div>
             </div>
@@ -114,27 +140,31 @@
                 <span id="map-zoom-indicator">Масштаб: Z6.6</span>
             </div>
 
-            <!-- Выдвижная панель реестра всех объектов (слева) -->
-            <aside id="catalog-panel" class="catalog-panel hidden">
+            <!-- Подсказка режима выделения области -->
+            <div id="area-draw-hint" class="area-draw-hint hidden"></div>
+
+            <!-- Панель статистики выделенной области -->
+            <aside id="area-stats-panel" class="area-stats-panel hidden">
                 <div class="panel-header">
                     <div>
-                        <h2>Реестр объектов РБ</h2>
-                        <p class="panel-sub">Быстрый выбор здания для осмотра</p>
+                        <h2>Аналитика области</h2>
+                        <p class="panel-sub" id="area-stats-sub">Выделите область на карте</p>
                     </div>
-                    <button id="close-catalog-btn" class="icon-btn" title="Закрыть реестр">✕</button>
+                    <button id="close-area-stats-btn" class="icon-btn" title="Закрыть аналитику">✕</button>
                 </div>
-                <div class="catalog-filters">
-                    <select id="catalog-city-filter">
-                        <option value="">Все города Беларуси</option>
-                        <option value="Минск">г. Минск</option>
-                        <option value="Брест">г. Брест</option>
-                        <option value="Гродно">г. Гродно</option>
-                        <option value="Гомель">г. Гомель</option>
-                        <option value="Витебск">г. Витебск</option>
-                        <option value="Могилёв">г. Могилёв</option>
-                    </select>
+                <div id="area-stats-body" class="area-stats-body"></div>
+            </aside>
+
+            <!-- Журнал сохранённых областей (слева) -->
+            <aside id="journal-panel" class="journal-panel hidden">
+                <div class="panel-header">
+                    <div>
+                        <h2>Журнал областей</h2>
+                        <p class="panel-sub">Сохранённые выделения и статистика</p>
+                    </div>
+                    <button id="close-journal-btn" class="icon-btn" title="Закрыть журнал">✕</button>
                 </div>
-                <div id="catalog-list" class="catalog-list"></div>
+                <div id="journal-list" class="journal-list"></div>
             </aside>
 
             <!-- Боковая карточка выбранного здания и его организаций (справа) -->
