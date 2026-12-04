@@ -1093,3 +1093,77 @@ body, html {
 .maplibregl-popup-tip {
     border-top-color: rgba(15, 23, 42, 0.95) !important;
 }
+
+.search-geography:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    gap: 5px;
+    margin-top: 6px;
+}
+
+.search-geography select {
+    min-width: 0;
+    height: 28px;
+    padding: 2px 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+    background: var(--bg-panel);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 11px;
+}
+
+.search-geography select:disabled {
+    color: var(--text-muted);
+}
+
+.search-status {
+    padding: 12px 14px;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+@media (max-width: 1000px) {
+    .gis-header:has(.search-geography:not([hidden])) {
+        flex-wrap: wrap;
+    }
+    .gis-header:has(.search-geography:not([hidden])) .search-container {
+        flex: 1 1 100%;
+        order: 2;
+        max-width: none;
+    }
+}
+
+@media (max-width: 540px) {
+    .search-geography:not([hidden]) {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    }
+    #reset-search-geography {
+        grid-column: 3;
+        grid-row: 1 / span 2;
+    }
+}
+
+button.search-result-item {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid var(--border-color);
+    background-color: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+}
+
+button.search-result-item:hover,
+button.search-result-item:focus-visible {
+    background-color: var(--bg-hover);
+}
+
+.gis-header:has(.search-geography:not([hidden])) .brand-block {
+    flex: 0 1 32%;
+    min-width: 200px;
+}
+
+.gis-header:has(.search-geography:not([hidden])) .search-container {
+    max-width: 640px;
+}
