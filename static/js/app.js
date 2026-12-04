@@ -137,8 +137,9 @@ let areaIgnoreClickUntil = 0;
 let areaImportRequestId = 0;
 
 document.addEventListener("DOMContentLoaded", async () => {
-    initMap();
     initUIHandlers();
+    initSearchGeography();
+    if (typeof maplibregl !== "undefined") initMap();
     await loadHeaderStats();
 });
 
@@ -583,6 +584,13 @@ async function setupCadastralLayers() {
         if (isAreaDrawing || Date.now() < areaIgnoreClickUntil) return;
         const clickLon = e.lngLat.lng;
         const clickLat = e.lngLat.lat;
+        if (catalogSearch.ready) {
+            const detail = await fetchCatalogDetail(`by-coords?lat=${clickLat}&lon=${clickLon}`);
+            if (detail) {
+                renderBuildingDrawer(detail, false);
+                return;
+            }
+        }
 
         const hitFootprints = map.queryRenderedFeatures(e.point, {
             layers: ["cadastral-buildings-footprint"],
@@ -1136,20 +1144,20 @@ function renderBuildingDrawer(building, shouldFly = true) {
     drawer.classList.remove("hidden");
 
     // Подсветка выбранного полигона здания на карте
-    if (map && map.getSource("selected-building-source") && building.geometry) {
+    if (map && map.getSource("selected-building-source")) {
         map.getSource("selected-building-source").setData({
             type: "FeatureCollection",
-            features: [
+            features: building.geometry ? [
                 {
                     type: "Feature",
                     geometry: building.geometry,
                     properties: { id: building.id },
                 },
-            ],
+            ] : [],
         });
     }
 
-    if (shouldFly && map) {
+    if (shouldFly && map && building.center_lon != null && building.center_lat != null) {
         map.flyTo({
             center: [building.center_lon, building.center_lat],
             zoom: Math.max(map.getZoom(), 16.2),
@@ -1292,7 +1300,7 @@ function renderObjectPassport(b) {
     const bDl = document.getElementById("building-passport-dl");
     const rows = [
         ["Наименование", b.name || "—"],
-        ["Тип строения (OSM)", formatBuildingType(b.building_type)],
+        ["Тип объекта", formatBuildingType(b.building_type)],
         ["OSM ID", b.osm_id || "—"],
         ["Область / Регион", b.address_region || "—"],
         ["Район", b.address_district || "—"],
@@ -1302,8 +1310,8 @@ function renderObjectPassport(b) {
         ["Год постройки", b.year_built ? `${b.year_built} г.` : "—"],
         ["Материал стен", b.wall_material || "—"],
         ["Площадь по контуру OSM", `${b.area_sqm.toLocaleString("ru-RU")} м²`],
-        ["Координаты центра", `${b.center_lat.toFixed(5)}°, ${b.center_lon.toFixed(5)}°`],
-        ["Источник данных", "OpenStreetMap (ODbL)"],
+        ["Координаты центра", b.center_lat != null && b.center_lon != null ? `${b.center_lat.toFixed(5)}°, ${b.center_lon.toFixed(5)}°` : "—"],
+        ["Источник данных", b.source || "OpenStreetMap (ODbL)"],
     ];
 
     bDl.innerHTML = rows
@@ -1581,79 +1589,153 @@ function initUIHandlers() {
     const clearBtn = document.getElementById("search-clear-btn");
     const dropdown = document.getElementById("search-results-dropdown");
     let debounceTimer = null;
-
     searchInput.addEventListener("input", () => {
-        const q = searchInput.value.trim();
-        clearBtn.classList.toggle("hidden", q.length === 0);
         clearTimeout(debounceTimer);
-        if (q.length === 0) {
-            dropdown.classList.add("hidden");
-            return;
-        }
-        debounceTimer = setTimeout(() => executeGlobalSearch(q), 220);
+        cancelGlobalSearch();
+        clearBtn.classList.toggle("hidden", !searchInput.value.trim());
+        dropdown.classList.add("hidden");
+        debounceTimer = setTimeout(executeGlobalSearch, 220);
     });
-
-    searchInput.addEventListener("focus", () => {
-        if (searchInput.value.trim().length > 0) {
-            executeGlobalSearch(searchInput.value.trim());
-        }
-    });
-
+    searchInput.addEventListener("focus", executeGlobalSearch);
     clearBtn.addEventListener("click", () => {
         searchInput.value = "";
-        clearBtn.classList.add("hidden");
-        dropdown.classList.add("hidden");
+        searchInput.dispatchEvent(new Event("input"));
+        searchInput.focus();
     });
-
-    document.addEventListener("click", (e) => {
-        if (!e.target.closest(".search-container")) {
+    document.addEventListener("click", (event) => {
+        if (!event.target.closest(".search-container")) {
+            cancelGlobalSearch();
             dropdown.classList.add("hidden");
         }
     });
 }
 
-async function executeGlobalSearch(query) {
-    const dropdown = document.getElementById("search-results-dropdown");
+const catalogSearch = {ready: false, rows: [], request: null};
+const geographyFields = ["region", "district", "city", "city_district"];
+const geographyLabels = ["Все области", "Все районы области", "Все города", "Все районы города"];
+
+function geographySelect(field) {
+    return document.getElementById(`search-${field}`);
+}
+
+function geographySelections() {
+    return Object.fromEntries(geographyFields.map(field => [field, geographySelect(field).value]));
+}
+
+function updateGeographyOptions(changed) {
+    const changedIndex = geographyFields.indexOf(changed);
+    if (changedIndex >= 0) {
+        geographyFields.slice(changedIndex + 1).forEach(field => { geographySelect(field).value = ""; });
+    }
+    const selected = geographySelections();
+    geographyFields.forEach((field, index) => {
+        const options = new Map();
+        for (const row of catalogSearch.rows) {
+            if (!row[field] || geographyFields.slice(0, index).some(parent => selected[parent] && selected[parent] !== row[parent])) continue;
+            const label = field === "city" ? row.city_name : row[field];
+            options.set(row[field], field === "city" && !selected.region ? `${label} · ${row.district || row.region}` : label);
+        }
+        const select = geographySelect(field);
+        const defaultLabel = field === "city_district" && !selected.city ? "Сначала выберите город" : geographyLabels[index];
+        select.replaceChildren(new Option(defaultLabel, ""));
+        if (field !== "city_district" || selected.city) {
+            for (const [value, label] of [...options].sort((a, b) => a[1].localeCompare(b[1], "ru"))) {
+                select.add(new Option(label, value));
+            }
+        }
+        select.value = options.has(selected[field]) ? selected[field] : "";
+        select.disabled = select.options.length === 1;
+    });
+}
+
+async function initSearchGeography() {
     try {
-        const resp = await fetch(`/api/v1/search?q=${encodeURIComponent(query)}&limit=15`);
-        if (!resp.ok) return;
-        const items = await resp.json();
+        const response = await fetch("/api/v1/search/geography");
+        if (!response.ok) return;
+        const {ready, rows} = await response.json();
+        if (!ready) return;
+        Object.assign(catalogSearch, {ready, rows});
+        updateGeographyOptions();
+        document.getElementById("search-geography").hidden = false;
+        geographyFields.forEach(field => geographySelect(field).addEventListener("change", () => {
+            updateGeographyOptions(field);
+            executeGlobalSearch();
+        }));
+        document.getElementById("reset-search-geography").addEventListener("click", () => {
+            geographyFields.forEach(field => { geographySelect(field).value = ""; });
+            updateGeographyOptions();
+            executeGlobalSearch();
+        });
+    } catch (error) {
+        console.error("Не удалось загрузить фильтры поиска", error);
+    }
+}
 
-        dropdown.innerHTML = "";
-        dropdown.classList.remove("hidden");
+function cancelGlobalSearch() {
+    catalogSearch.request?.abort();
+}
 
-        if (items.length === 0) {
-            dropdown.innerHTML = `
-                <div style="padding: 12px 14px; color: var(--text-muted); font-size: 13px;">
-                    Ничего не найдено по запросу «${escapeHtml(query)}»
-                </div>
-            `;
+async function fetchCatalogDetail(path) {
+    try {
+        const response = await fetch(`/api/v1/search/catalog/${path}`);
+        return response.ok ? await response.json() : null;
+    } catch (error) {
+        console.error("Не удалось загрузить объект", error);
+        return null;
+    }
+}
+
+async function executeGlobalSearch() {
+    const dropdown = document.getElementById("search-results-dropdown");
+    const query = document.getElementById("global-search-input").value.trim();
+    const geography = geographySelections();
+    cancelGlobalSearch();
+    if (!query && !Object.values(geography).some(Boolean)) {
+        dropdown.classList.add("hidden");
+        return;
+    }
+    const params = new URLSearchParams({q: query, limit: 15});
+    Object.entries(geography).forEach(([key, value]) => { if (value) params.set(key, value); });
+    const request = new AbortController();
+    catalogSearch.request = request;
+    dropdown.innerHTML = '<div class="search-status">Поиск…</div>';
+    dropdown.classList.remove("hidden");
+    try {
+        const response = await fetch(`/api/v1/search?${params}`, {signal: request.signal});
+        if (!response.ok) throw new Error(String(response.status));
+        const items = await response.json();
+        if (request.signal.aborted) return;
+        dropdown.replaceChildren();
+        if (!items.length) {
+            dropdown.innerHTML = '<div class="search-status">Ничего не найдено</div>';
             return;
         }
-
-        items.forEach((item) => {
-            const row = document.createElement("div");
+        for (const item of items) {
+            const row = document.createElement("button");
+            row.type = "button";
             row.className = "search-result-item";
             const isOrg = item.result_type === "organization";
+            const label = {building: "Здание", organization: "Организация", address: "Адрес"}[item.result_type] || "Объект";
             row.innerHTML = `
                 <div>
                     <div class="search-result-title">${escapeHtml(item.title)}</div>
                     <div class="search-result-sub">${escapeHtml(item.subtitle)}</div>
                 </div>
-                <span class="search-type-tag ${isOrg ? "tag-organization" : "tag-building"}">
-                    ${isOrg ? "Организация" : "Здание"}
-                </span>
+                <span class="search-type-tag ${isOrg ? "tag-organization" : "tag-building"}">${label}</span>
             `;
             row.onclick = async () => {
                 dropdown.classList.add("hidden");
-                if (item.building_id) {
+                if (item.object_ref) {
+                    const detail = await fetchCatalogDetail(encodeURIComponent(item.object_ref));
+                    if (detail) renderBuildingDrawer(detail);
+                } else if (item.building_id) {
                     await selectBuildingById(item.building_id, true);
                 }
             };
             dropdown.appendChild(row);
-        });
-    } catch (e) {
-        console.error("Ошибка поиска:", e);
+        }
+    } catch (error) {
+        if (error.name !== "AbortError") dropdown.innerHTML = '<div class="search-status">Поиск временно недоступен</div>';
     }
 }
 
