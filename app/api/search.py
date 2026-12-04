@@ -13,10 +13,10 @@ router = APIRouter(tags=["Поиск и статистика"])
 @router.get(
     "/search",
     response_model=list[SearchResultItem],
-    summary="Поиск по кадастровому номеру, адресу, названию здания или организации внутри здания",
+    summary="Нечёткий поиск по адресу, названию здания или организации внутри здания (устойчив к опечаткам)",
 )
 async def search_objects(
-    q: str = Query(default="", description="Поисковый запрос (адрес, кадастровый №, название организации, УНП)"),
+    q: str = Query(default="", description="Поисковый запрос (адрес, кадастровый №, название организации, УНП; опечатки допустимы)"),
     city: str | None = Query(default=None, description="Фильтр по городу РБ"),
     category: str | None = Query(default=None, description="Фильтр по категории организации"),
     limit: int = Query(default=25, ge=1, le=100),
