@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "Кадастровая карта Республики Беларусь"
+    app_name: str = "Геоинформационная система кадастрового мониторинга застройки и организаций Республики Беларусь"
     app_version: str = "1.0.0"
     database_url: str = "sqlite+aiosqlite:///./cadastral_rb.db"
     enable_live_osm_enrichment: bool = True
@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     area_import_tile_size_deg: float = 0.008
     area_import_max_tiles: int = 120
     area_import_max_fetch_concurrency: int = 1
+    search_max_candidates: int = 5000
+    search_min_score: float = 55.0
     overpass_api_url: str = "https://overpass-api.de/api/interpreter"
     geofabrik_belarus_pbf_url: str = "https://download.geofabrik.de/europe/belarus-latest.osm.pbf"
 

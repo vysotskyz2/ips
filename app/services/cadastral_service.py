@@ -1217,102 +1217,16 @@ async def search_cadastral(
     category: str | None = None,
     limit: int = 25,
 ) -> list[SearchResultItem]:
-    """
-    Универсальный поиск по кадастровому номеру, адресу, названию здания,
-    названию организации внутри здания или УНП (включая субъекты ЕГР).
-    """
-    q_norm = (query or "").strip().lower()
-    results: list[SearchResultItem] = []
+    """Делегирует нечёткий поиск с ранжированием (см. app.services.fuzzy_search)."""
+    from app.services.fuzzy_search import fuzzy_search_cadastral
 
-    b_stmt = select(Building).options(selectinload(Building.organizations))
-    if city:
-        b_stmt = b_stmt.where(Building.address_city == city)
-    b_res = await session.execute(b_stmt)
-    all_buildings = b_res.scalars().all()
-
-    for b in all_buildings:
-        if category:
-            has_cat = any(o.category.lower() == category.lower() for o in b.organizations)
-            if not has_cat:
-                continue
-
-        haystack_b = " ".join(
-            filter(
-                None,
-                [
-                    b.name,
-                    b.address_region,
-                    b.address_district,
-                    b.address_city,
-                    b.address_street,
-                    b.address_housenumber,
-                    b.building_type,
-                ],
-            )
-        ).lower()
-
-        if not q_norm or q_norm in haystack_b:
-            title = b.name or b.full_address
-            subtitle = f"{b.full_address} • Организаций внутри: {len(b.organizations)}"
-            results.append(
-                SearchResultItem(
-                    result_type="building",
-                    id=b.id,
-                    building_id=b.id,
-                    title=title,
-                    subtitle=subtitle,
-                    cadastral_number=None,
-                    category=b.building_type,
-                    city=b.address_city,
-                    lat=b.center_lat,
-                    lon=b.center_lon,
-                )
-            )
-            if len(results) >= limit:
-                return results
-
-        if q_norm:
-            for org in b.organizations:
-                if category and org.category.lower() != category.lower():
-                    continue
-                haystack_o = " ".join(
-                    filter(
-                        None,
-                        [
-                            org.name,
-                            org.category,
-                            org.subcategory,
-                            org.unp,
-                            org.description,
-                            b.address_city,
-                            b.address_street,
-                            b.address_housenumber,
-                        ],
-                    )
-                ).lower()
-                if q_norm in haystack_o:
-                    unp_tag = f" [УНП {org.unp}]" if org.unp else ""
-                    results.append(
-                        SearchResultItem(
-                            result_type="organization",
-                            id=org.id,
-                            building_id=b.id,
-                            title=f"{org.name}{unp_tag}",
-                            subtitle=(
-                                f"{org.category} ({org.floor or 'этаж не указан'}) — "
-                                f"{b.name or b.full_address} ({b.full_address})"
-                            ),
-                            cadastral_number=None,
-                            category=org.category,
-                            city=b.address_city,
-                            lat=b.center_lat,
-                            lon=b.center_lon,
-                        )
-                    )
-                    if len(results) >= limit:
-                        return results
-
-    return results
+    return await fuzzy_search_cadastral(
+        session=session,
+        query=query,
+        city=city,
+        category=category,
+        limit=limit,
+    )
 
 
 async def get_stats(session: AsyncSession) -> CadastralStats:

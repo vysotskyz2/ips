@@ -30,7 +30,8 @@ app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description=(
-        "Публичная интерактивная кадастровая карта Республики Беларусь на базе FastAPI, "
+        "Геоинформационная система кадастрового мониторинга застройки и организаций "
+        "Республики Беларусь на базе FastAPI, "
         "PostGIS (MVT Vector Tiles) и MapLibre GL JS с просмотром паспортов зданий и организаций внутри них."
     ),
     lifespan=lifespan,

@@ -33,7 +33,7 @@ async def test_index_html_served():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/")
         assert resp.status_code == 200
-        assert "Кадастровая карта Республики Беларусь" in resp.text
+        assert "Геоинформационная система кадастрового мониторинга" in resp.text
 
 
 @pytest.mark.asyncio
@@ -103,6 +103,53 @@ async def test_search_by_organization_and_address():
         items_addr = resp_addr.json()
         assert len(items_addr) >= 1
         assert any(i["result_type"] == "building" for i in items_addr)
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_search_tolerates_typos_and_ranks():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp_typo = await client.get("/api/v1/search", params={"q": "Беларусбнк"})
+        assert resp_typo.status_code == 200
+        items_typo = resp_typo.json()
+        assert items_typo
+        assert any("беларусбанк" in item["title"].lower() for item in items_typo)
+        assert all(0.0 <= item["score"] <= 100.0 for item in items_typo)
+
+        resp_exact = await client.get("/api/v1/search", params={"q": "Беларусбанк"})
+        assert resp_exact.status_code == 200
+        items_exact = resp_exact.json()
+        assert items_exact
+        assert "беларусбанк" in items_exact[0]["title"].lower()
+        assert items_exact[0]["score"] >= items_typo[0]["score"]
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_search_respects_category_filter_and_limit():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/search",
+            params={"q": "Беларусбанк", "category": "Финансы и банки", "limit": 5},
+        )
+        assert resp.status_code == 200
+        items = resp.json()
+        assert 1 <= len(items) <= 5
+        org_results = [item for item in items if item["result_type"] == "organization"]
+        assert org_results
+        assert all(item["category"] == "Финансы и банки" for item in org_results)
+
+
+@pytest.mark.asyncio
+async def test_search_empty_query_returns_buildings_without_score_noise():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/search", params={"q": ""})
+        assert resp.status_code == 200
+        items = resp.json()
+        assert items
+        assert all(item["result_type"] == "building" for item in items)
+        assert all(item["score"] == 0.0 for item in items)
 
 
 @pytest.mark.asyncio

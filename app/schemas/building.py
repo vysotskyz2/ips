@@ -62,6 +62,7 @@ class SearchResultItem(BaseModel):
     city: str | None = None
     lat: float
     lon: float
+    score: float = 0.0
 
 
 class CadastralStats(BaseModel):
