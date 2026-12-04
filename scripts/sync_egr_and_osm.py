@@ -37,7 +37,7 @@ from app.services.cadastral_service import (
 )
 from app.services.egr_service import (
     attach_egr_records_to_building,
-    sync_egr_commercial_period,
+    sync_egr_bulk,
     sync_egr_state_organizations,
 )
 from app.services.geo_locator import is_valid_city_name
@@ -263,27 +263,17 @@ async def main() -> None:
     async with AsyncSessionLocal() as session:
         from sqlalchemy import func
 
-        existing_egr_cnt = (
-            await session.execute(select(func.count(EgrRecord.id)))
-        ).scalar_one() or 0
+        print("1. Синхронизация действующих государственных органов из ЕГР (egr.gov.by)...", flush=True)
+        go_count = await sync_egr_state_organizations(session)
+        print(f"   Загружено актуальных госорганизаций из ЕГР: {go_count}", flush=True)
 
-        if existing_egr_cnt < 5000:
-            print("1. Синхронизация действующих государственных органов и организаций из ЕГР (egr.gov.by)...", flush=True)
-            go_count = await sync_egr_state_organizations(session)
-            print(f"   Загружено актуальных госорганизаций из ЕГР: {go_count}", flush=True)
-
-            print("2. Синхронизация действующих коммерческих организаций из ЕГР (egr.gov.by)...", flush=True)
-            periods = [
-                ("01.01.2026", "01.04.2026"),
-                ("02.04.2026", "01.07.2026"),
-            ]
-            comm_total = 0
-            for start_d, end_d in periods:
-                c = await sync_egr_commercial_period(session, start_d, end_d)
-                comm_total += c
-                print(f"   Период {start_d} - {end_d}: +{c} действующих субъектов", flush=True)
-        else:
-            print(f"1-2. В локальном реестре ЕГР уже загружено {existing_egr_cnt} действующих субъектов.", flush=True)
+        print("2. Синхронизация активных и исключённых субъектов ЕГР (только с адресами)...", flush=True)
+        egr_stats = await sync_egr_bulk(session, states=(1, 2), with_ved=True)
+        print(
+            "   ЕГР: добавлено {added}, обновлено {updated}, пропущено без адреса {without_address}, "
+            "ошибок {errors}".format(**egr_stats),
+            flush=True,
+        )
 
         b_cnt = (await session.execute(select(func.count(Building.id)))).scalar_one() or 0
         if b_cnt <= 20:

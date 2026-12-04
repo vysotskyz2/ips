@@ -13,7 +13,7 @@ from shapely.geometry import Point, Polygon, box, shape
 from shapely.strtree import STRtree
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.config import settings
 from app.database import sync_postgis_geometries
@@ -472,8 +472,18 @@ async def _upsert_area_objects(
                 max_lat=max(point[1] for point in ring),
                 geometry_geojson=_osm_body_geojson(ring),
             )
-            session.add(building)
-            await session.flush()
+            try:
+                async with session.begin_nested():
+                    session.add(building)
+                    await session.flush()
+            except Exception as exc:
+                logger.warning(
+                    "Пропущено здание OSM %s: не удалось сохранить (%s: %s)",
+                    osm_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                continue
             existing_by_osm[osm_id] = building
             counters.buildings_added += 1
         else:
@@ -585,6 +595,38 @@ def _building_intersects_selection(building: Building, selection: Any) -> bool:
         return False
 
 
+async def _buildings_in_selection(
+    session: AsyncSession, selection: Any, *, include_organizations: bool
+) -> list[Building]:
+    minx, miny, maxx, maxy = selection.bounds
+    fields = (
+        selectinload(Building.organizations)
+        if include_organizations
+        else load_only(Building.id, Building.geometry_geojson)
+    )
+    stmt = select(Building).options(fields).where(
+        Building.max_lon >= minx - DB_QUERY_PADDING_DEG,
+        Building.min_lon <= maxx + DB_QUERY_PADDING_DEG,
+        Building.max_lat >= miny - DB_QUERY_PADDING_DEG,
+        Building.min_lat <= maxy + DB_QUERY_PADDING_DEG,
+    )
+    result = await session.scalars(stmt)
+    return [
+        building
+        for building in result
+        if _building_intersects_selection(building, selection)
+    ]
+
+
+async def get_area_building_ids(session: AsyncSession, geometry: dict[str, Any]) -> list[int]:
+    try:
+        selection = parse_area_geometry(geometry)
+    except InvalidAreaGeometry:
+        return []
+    buildings = await _buildings_in_selection(session, selection, include_organizations=False)
+    return [building.id for building in buildings]
+
+
 async def _compute_area_stats(
     session: AsyncSession,
     selection: Any,
@@ -593,23 +635,7 @@ async def _compute_area_stats(
     warnings: list[str],
     data_scope: str,
 ) -> AreaImportResponse:
-    minx, miny, maxx, maxy = selection.bounds
-    stmt = (
-        select(Building)
-        .options(selectinload(Building.organizations))
-        .where(
-            Building.max_lon >= minx - DB_QUERY_PADDING_DEG,
-            Building.min_lon <= maxx + DB_QUERY_PADDING_DEG,
-            Building.max_lat >= miny - DB_QUERY_PADDING_DEG,
-            Building.min_lat <= maxy + DB_QUERY_PADDING_DEG,
-        )
-    )
-    result = await session.execute(stmt)
-    buildings = [
-        building
-        for building in result.scalars().all()
-        if _building_intersects_selection(building, selection)
-    ]
+    buildings = await _buildings_in_selection(session, selection, include_organizations=True)
 
     building_types: Counter[str] = Counter()
     cities: Counter[str] = Counter()

@@ -9,3 +9,4 @@ if TEST_DB_PATH.exists():
     TEST_DB_PATH.unlink()
 
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
+os.environ["SEARCH_CATALOG_PATH"] = str(TEST_DB_PATH.with_suffix(".search.sqlite3"))

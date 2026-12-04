@@ -42,9 +42,10 @@ class BuildingDetail(BaseModel):
     year_built: int | None = None
     wall_material: str | None = None
     area_sqm: float
-    center_lat: float
-    center_lon: float
-    geometry: dict[str, Any]
+    center_lat: float | None
+    center_lon: float | None
+    geometry: dict[str, Any] | None
+    source: str = "OpenStreetMap (ODbL)"
     parcel: ParcelSummary | None = None
     organizations_count: int = 0
     categories_summary: dict[str, int] = {}
@@ -55,13 +56,14 @@ class SearchResultItem(BaseModel):
     result_type: str  # "building" | "organization" | "parcel"
     id: int
     building_id: int | None = None
+    object_ref: str | None = None
     title: str
     subtitle: str
     cadastral_number: str | None = None
     category: str | None = None
     city: str | None = None
-    lat: float
-    lon: float
+    lat: float | None
+    lon: float | None
     score: float = 0.0
 
 

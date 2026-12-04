@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 from typing import Any
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.building import Building
 from app.models.egr_record import EgrRecord
 from app.models.organization import Organization
@@ -463,6 +466,328 @@ async def _fetch_excluded_names(client: httpx.AsyncClient) -> dict[str, str]:
     return names
 
 
+async def _egr_get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    retries: int = 4,
+    delay: float | None = None,
+    timeout: float | None = None,
+) -> httpx.Response | None:
+    """GET к ЕГР с повторами на таймауты, 429 и 5xx."""
+    pause = settings.egr_bulk_delay if delay is None else delay
+    request_timeout = settings.egr_bulk_timeout if timeout is None else timeout
+    for attempt in range(max(retries, 1)):
+        try:
+            if pause > 0:
+                await asyncio.sleep(pause)
+            response = await client.get(url, timeout=request_timeout)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            if attempt + 1 >= retries:
+                logger.debug("ЕГР: запрос не удался %s: %s", url, exc)
+                return None
+            await asyncio.sleep(min(8.0, 0.4 * (2**attempt)) + random.random() * 0.3)
+            continue
+        if response.status_code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
+            await asyncio.sleep(min(8.0, 0.4 * (2**attempt)) + random.random() * 0.3)
+            continue
+        return response
+    return None
+
+
+def _select_egr_short_info(
+    items: Any, prefer_active: bool
+) -> dict[str, Any] | None:
+    """Выбирает запись состояния: действующую для state=1 либо самую свежую."""
+    if not isinstance(items, list):
+        return None
+    candidates = [item for item in items if isinstance(item, dict)]
+    if not candidates:
+        return None
+
+    def score(item: dict[str, Any]) -> tuple[int, str, str]:
+        active = 1 if (prefer_active and is_egr_entity_active(item)) else 0
+        return (active, str(item.get("dfrom") or ""), str(item.get("dto") or ""))
+
+    return max(candidates, key=score)
+
+
+def _egr_short_name(info: dict[str, Any]) -> str | None:
+    name = (
+        info.get("vn")
+        or info.get("vfn")
+        or info.get("vnaim")
+        or (f"ИП {info['vfio']}" if info.get("vfio") else None)
+    )
+    return str(name).strip() if name else None
+
+
+def _egr_status_label(info: dict[str, Any]) -> str:
+    state = info.get("nsi00219") or {}
+    label = str(state.get("vnsostk") or "").strip()
+    if label:
+        return label
+    return "Действующий" if state.get("nksost") == 1 else "Исключен из ЕГР"
+
+
+def _parse_egr_address(items: Any) -> dict[str, Any] | None:
+    """Берёт актуальный (или последний известный) адрес с городом, улицей и домом."""
+    if not isinstance(items, list):
+        return None
+
+    def score(item: dict[str, Any]) -> tuple[int, str]:
+        current = 1 if (item.get("cact") == "+" and item.get("dto") is None) else 0
+        return (current, str(item.get("dfrom") or ""))
+
+    candidates = [item for item in items if isinstance(item, dict)]
+    for item in sorted(candidates, key=score, reverse=True):
+        city = str(item.get("vnp") or item.get("vplace") or "").strip()
+        street = str(item.get("vulitsa") or "").strip()
+        dom = str(item.get("vdom") or "").strip()
+        if not (city and street and dom):
+            continue
+
+        korpus = str(item.get("vkorp") or "").strip() or None
+        room = str(item.get("vpom") or "").strip() or None
+        norm_city = normalize_city(city)
+        norm_street = normalize_street(street)
+        norm_house = normalize_housenumber(dom, korpus)
+        if not (norm_city and norm_street and norm_house):
+            continue
+
+        return {
+            "postal_code": str(item.get("nindex") or item.get("vindex") or "").strip() or None,
+            "region": item.get("vregion"),
+            "district": item.get("vdistrict"),
+            "city": city,
+            "street_type": (item.get("nsi00226") or {}).get("vntulk") or "ул.",
+            "street": street,
+            "housenumber": dom,
+            "korpus": korpus,
+            "room_type": (item.get("nsi00227") or {}).get("vntpomk") or ("пом." if room else None),
+            "room": room,
+            "phone": item.get("vtels") or item.get("vtel"),
+            "email": item.get("vemail"),
+            "website": item.get("vsite"),
+            "norm_city": norm_city,
+            "norm_street": norm_street,
+            "norm_house": norm_house,
+        }
+    return None
+
+
+def _parse_egr_ved(items: Any) -> tuple[str | None, str | None]:
+    if not isinstance(items, list) or not items:
+        return None, None
+    candidates = [item for item in items if isinstance(item, dict)]
+    active = next(
+        (item for item in candidates if item.get("cact") == "+" and item.get("dto") is None),
+        None,
+    )
+    if active is None and candidates:
+        active = max(candidates, key=lambda item: str(item.get("dfrom") or ""))
+    if active is None:
+        return None, None
+    nsi = active.get("nsi00114") or {}
+    return nsi.get("vkvdn"), nsi.get("vnvdnp")
+
+
+async def _fetch_egr_bulk_subject(
+    client: httpx.AsyncClient,
+    ngrn: str,
+    *,
+    prefer_active: bool,
+    with_ved: bool,
+) -> dict[str, Any] | None:
+    """Сначала адрес (без него запись бесполезна), затем имя/статус и ОКЭД."""
+    address_response = await _egr_get(
+        client, f"{EGR_BASE_URL}/getAddressByRegNum/{ngrn}"
+    )
+    if address_response is None or address_response.status_code != 200:
+        return None
+    try:
+        address = _parse_egr_address(address_response.json())
+    except ValueError:
+        address = None
+    if address is None:
+        return None
+
+    short_response = await _egr_get(client, f"{EGR_BASE_URL}/getShortInfoByRegNum/{ngrn}")
+    if short_response is None or short_response.status_code != 200:
+        return None
+    try:
+        info = _select_egr_short_info(short_response.json(), prefer_active=prefer_active)
+    except ValueError:
+        info = None
+    if info is None:
+        return None
+
+    short_name = _egr_short_name(info)
+    if not short_name:
+        return None
+
+    oked_code: str | None = None
+    oked_name: str | None = None
+    if with_ved:
+        ved_response = await _egr_get(client, f"{EGR_BASE_URL}/getVEDByRegNum/{ngrn}")
+        if ved_response is not None and ved_response.status_code == 200:
+            try:
+                oked_code, oked_name = _parse_egr_ved(ved_response.json())
+            except ValueError:
+                oked_code, oked_name = None, None
+
+    full_name = str(info.get("vnaim") or short_name).strip()
+    status_label = _egr_status_label(info)[:64]
+    return {
+        "unp": ngrn,
+        "short_name": short_name[:350],
+        "full_name": full_name[:600],
+        "status_label": status_label,
+        "category": classify_category_by_oked_or_name(short_name, oked_code, oked_name),
+        "oked_code": oked_code,
+        "oked_name": oked_name,
+        **address,
+    }
+
+
+async def sync_egr_bulk(
+    session: AsyncSession,
+    *,
+    states: tuple[int, ...] = (1, 2),
+    workers: int | None = None,
+    limit: int | None = None,
+    with_ved: bool | None = None,
+    refresh: bool = False,
+) -> dict[str, int]:
+    """
+    Полная выгрузка субъектов ЕГР по спискам getRegNumByState.
+
+    Сохраняются только субъекты с городом, улицей и номером дома. Для state=1
+    приоритет у действующей записи, для остальных — у самой свежей (исключённые).
+    Прогон идемпотентен и продолжается с места остановки (уже сохранённые unp
+    пропускаются, если не указан refresh).
+    """
+    worker_count = max(1, int(workers or settings.egr_bulk_workers))
+    fetch_ved = settings.egr_bulk_fetch_ved if with_ved is None else with_ved
+    stats = {
+        "states": len(states),
+        "enumerated": 0,
+        "unique": 0,
+        "processed": 0,
+        "added": 0,
+        "updated": 0,
+        "skipped_existing": 0,
+        "without_address": 0,
+        "errors": 0,
+    }
+
+    headers = {"User-Agent": "BelarusCadastralMap/1.0 (FastAPI OpenGIS)"}
+    async with httpx.AsyncClient(
+        headers=headers,
+        timeout=settings.egr_bulk_timeout,
+        limits=httpx.Limits(
+            max_connections=max(worker_count * 2, 10),
+            max_keepalive_connections=worker_count,
+        ),
+    ) as client:
+        queue: list[tuple[int, str]] = []
+        seen: set[str] = set()
+        for state in states:
+            response = await _egr_get(
+                client,
+                f"{EGR_BASE_URL}/getRegNumByState/{state}",
+                retries=3,
+                timeout=max(settings.egr_bulk_timeout, 300.0),
+            )
+            if response is None or response.status_code != 200:
+                logger.warning("ЕГР: не удалось получить список state=%s", state)
+                continue
+            try:
+                payload = response.json()
+            except ValueError:
+                logger.warning("ЕГР: некорректный JSON для state=%s", state)
+                continue
+            if not isinstance(payload, list):
+                continue
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                ngrn = str(item.get("ngrn") or "").strip()
+                if not ngrn or ngrn in seen:
+                    continue
+                seen.add(ngrn)
+                queue.append((state, ngrn))
+
+        stats["enumerated"] = len(seen)
+        stats["unique"] = len(queue)
+        if limit is not None:
+            queue = queue[: max(0, int(limit))]
+
+        existing_result = await session.execute(select(EgrRecord.unp))
+        existing_unps = {str(row[0]) for row in existing_result.all()}
+        existing_records: dict[str, EgrRecord] = {}
+        if refresh:
+            records_result = await session.execute(select(EgrRecord))
+            existing_records = {str(record.unp): record for record in records_result.scalars().all()}
+
+        semaphore = asyncio.Semaphore(worker_count)
+        batch_size = max(1, int(settings.egr_bulk_commit_batch))
+
+        async def _load(state: int, ngrn: str) -> dict[str, Any] | None:
+            if not refresh and ngrn in existing_unps:
+                return None
+            async with semaphore:
+                return await _fetch_egr_bulk_subject(
+                    client,
+                    ngrn,
+                    prefer_active=(state == 1),
+                    with_ved=fetch_ved and state == 1,
+                )
+
+        for start in range(0, len(queue), batch_size):
+            chunk = queue[start : start + batch_size]
+            results = await asyncio.gather(
+                *(_load(state, ngrn) for state, ngrn in chunk),
+                return_exceptions=True,
+            )
+
+            for (state, ngrn), result in zip(chunk, results):
+                if isinstance(result, Exception):
+                    stats["errors"] += 1
+                    logger.debug("ЕГР: ошибка обработки %s: %s", ngrn, result)
+                    continue
+                if result is None:
+                    if refresh or ngrn not in existing_unps:
+                        stats["without_address"] += 1
+                    else:
+                        stats["skipped_existing"] += 1
+                    continue
+
+                record = existing_records.get(ngrn)
+                if record is None:
+                    record = EgrRecord(**result)
+                    session.add(record)
+                    existing_unps.add(ngrn)
+                    stats["added"] += 1
+                else:
+                    for field, value in result.items():
+                        setattr(record, field, value)
+                    stats["updated"] += 1
+
+            await session.commit()
+            stats["processed"] += len(chunk)
+            if stats["processed"] % max(batch_size, 1000) < batch_size:
+                logger.info(
+                    "ЕГР bulk: обработано %s/%s (добавлено %s, пропущено без адреса %s)",
+                    stats["processed"],
+                    len(queue),
+                    stats["added"],
+                    stats["without_address"],
+                )
+
+    return stats
+
+
 async def sync_egr_excluded_addresses(
     session: AsyncSession,
     from_year: int = 1990,
@@ -470,137 +795,19 @@ async def sync_egr_excluded_addresses(
     auto_commit: bool = True,
 ) -> tuple[int, int]:
     """
-    Синхронизирует исключённые из ЕГР субъекты (ЮЛ и ИП) вместе с их последним
-    известным адресом. Адреса берутся из архива getAddressByPeriod по годам.
-    Возвращает (добавлено, обновлено).
+    Догружает исключённые из ЕГР субъекты, у которых есть полный адрес.
+
+    Параметры from_year/to_year оставлены для обратной совместимости CLI и больше
+    не используются: актуальный API отдаёт адрес по каждому regNum, а не архивом
+    по периодам. Возвращает (добавлено, обновлено).
     """
-    if to_year is None:
-        to_year = 2026
-
-    added = 0
-    updated = 0
-
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        excluded_names = await _fetch_excluded_names(client)
-        if not excluded_names:
-            return 0, 0
-
-        existing_res = await session.execute(select(EgrRecord))
-        existing_by_unp: dict[str, EgrRecord] = {
-            str(record.unp): record for record in existing_res.scalars().all()
-        }
-
-        for year in range(from_year, to_year + 1):
-            resp = await client.get(
-                f"{EGR_BASE_URL}/getAddressByPeriod/01.01.{year}/31.12.{year}"
-            )
-            if resp.status_code != 200:
-                continue
-            addresses = resp.json()
-            if not isinstance(addresses, list):
-                continue
-
-            best_by_unp: dict[str, dict[str, Any]] = {}
-            for item in addresses:
-                unp = str(item.get("ngrn") or "").strip()
-                if unp not in excluded_names:
-                    continue
-                city = str(item.get("vnp") or item.get("vplace") or "").strip()
-                street = str(item.get("vulitsa") or "").strip()
-                dom = str(item.get("vdom") or "").strip()
-                if not (city and street and dom):
-                    continue
-                current = best_by_unp.get(unp)
-                if current is None or _excluded_address_score(item) > _excluded_address_score(current):
-                    best_by_unp[unp] = item
-
-            for unp, addr in best_by_unp.items():
-                name = excluded_names.get(unp)
-                if not name:
-                    continue
-
-                city = str(addr.get("vnp") or addr.get("vplace") or "").strip()
-                street_type = (addr.get("nsi00226") or {}).get("vntulk") or "ул."
-                street = str(addr.get("vulitsa") or "").strip()
-                dom = str(addr.get("vdom") or "").strip()
-                korp = str(addr.get("vkorp") or "").strip() or None
-                pom = str(addr.get("vpom") or "").strip() or None
-
-                n_city = normalize_city(city)
-                n_street = normalize_street(street)
-                n_house = normalize_housenumber(dom, korp)
-                if not (n_city and n_street and n_house):
-                    continue
-
-                room_type = (addr.get("nsi00227") or {}).get("vntpomk") or "пом."
-                category = classify_category_by_oked_or_name(name)
-                short_name = name[:350]
-                full_name = name[:600]
-
-                record = existing_by_unp.get(unp)
-                if record is None:
-                    record = EgrRecord(
-                        unp=unp,
-                        short_name=short_name,
-                        full_name=full_name,
-                        status_label="Исключен из ЕГР",
-                        category=category,
-                        oked_code=None,
-                        oked_name=None,
-                        postal_code=str(addr.get("nindex") or addr.get("vindex") or "") or None,
-                        region=addr.get("vregion"),
-                        district=addr.get("vdistrict"),
-                        city=city,
-                        street_type=street_type,
-                        street=street,
-                        housenumber=dom,
-                        korpus=korp,
-                        room_type=room_type if pom else None,
-                        room=pom,
-                        phone=addr.get("vtels"),
-                        email=addr.get("vemail"),
-                        website=addr.get("vsite"),
-                        norm_city=n_city,
-                        norm_street=n_street,
-                        norm_house=n_house,
-                    )
-                    session.add(record)
-                    existing_by_unp[unp] = record
-                    added += 1
-                else:
-                    record.short_name = short_name
-                    record.full_name = full_name
-                    record.status_label = "Исключен из ЕГР"
-                    record.category = category
-                    record.postal_code = (
-                        str(addr.get("nindex") or addr.get("vindex") or "") or None
-                    )
-                    record.region = addr.get("vregion")
-                    record.district = addr.get("vdistrict")
-                    record.city = city
-                    record.street_type = street_type
-                    record.street = street
-                    record.housenumber = dom
-                    record.korpus = korp
-                    record.room_type = room_type if pom else None
-                    record.room = pom
-                    record.phone = addr.get("vtels")
-                    record.email = addr.get("vemail")
-                    record.website = addr.get("vsite")
-                    record.norm_city = n_city
-                    record.norm_street = n_street
-                    record.norm_house = n_house
-                    updated += 1
-
-            if auto_commit:
-                await session.commit()
-            logger.info(
-                "ЕГР: обработан %s год, исключённых субъектов в выборке: %s",
-                year,
-                len(best_by_unp),
-            )
-
-    return added, updated
+    result = await sync_egr_bulk(
+        session,
+        states=(2,),
+        with_ved=False,
+        refresh=False,
+    )
+    return result["added"], result["updated"]
 
 
 async def attach_egr_records_to_building(

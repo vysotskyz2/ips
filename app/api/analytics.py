@@ -15,6 +15,7 @@ from app.schemas.analytics import (
 from app.services.area_import_service import (
     InvalidAreaGeometry,
     delete_area_journal_entry,
+    get_area_building_ids,
     get_area_journal_entry,
     import_area_and_compute_stats,
     list_area_journal_entries,
@@ -52,6 +53,12 @@ async def import_area_and_stats(
         stats = await import_area_and_compute_stats(session, payload.geometry)
     except InvalidAreaGeometry as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Не удалось импортировать выделенную область")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Внутренняя ошибка импорта области: {type(exc).__name__}: {exc}",
+        ) from exc
 
     try:
         entry = await save_area_journal_entry(session, payload.geometry, stats)
@@ -92,6 +99,7 @@ async def get_journal_entry(
     return AreaJournalEntryDetail(
         **summary.model_dump(),
         stats=AreaImportResponse.model_validate(entry.stats_json),
+        building_ids=await get_area_building_ids(session, entry.geometry_json),
     )
 
 
