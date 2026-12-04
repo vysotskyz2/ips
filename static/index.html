@@ -33,6 +33,13 @@
                     />
                     <button id="search-clear-btn" class="icon-btn hidden" title="Очистить поиск">✕</button>
                 </div>
+                <div class="search-geography" id="search-geography" hidden>
+                    <select id="search-region" aria-label="Область"><option value="">Все области</option></select>
+                    <select id="search-district" aria-label="Район области"><option value="">Все районы области</option></select>
+                    <select id="search-city" aria-label="Город"><option value="">Все города</option></select>
+                    <select id="search-city_district" aria-label="Район города"><option value="">Все районы города</option></select>
+                    <button id="reset-search-geography" type="button" class="icon-btn" title="Сбросить фильтры" aria-label="Сбросить фильтры">✕</button>
+                </div>
                 <div id="search-results-dropdown" class="search-dropdown hidden"></div>
             </div>
 
