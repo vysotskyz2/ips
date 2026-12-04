@@ -40,6 +40,7 @@
                 </div>
                 <div id="search-results-dropdown" class="search-dropdown hidden" aria-label="Результаты поиска"></div>
             </div>
+
             <button type="button" class="icon-btn panel-toggle" aria-controls="search-panel-body" aria-expanded="true" data-panel-label="поиск" aria-label="Свернуть поиск"></button>
         </header>
 
@@ -61,6 +62,55 @@
                     <button class="city-btn" data-lat="53.9024" data-lon="30.3365" data-zoom="15.2" data-pitch="45" data-city="Могилёв">Могилёв</button>
                 </div>
                 </div>
+
+                <section class="map-legend" id="map-legend" aria-label="Обозначения на карте">
+                    <button type="button" id="legend-collapse-btn" class="panel-toggle legend-toggle" aria-controls="legend-panel-body" aria-expanded="true" data-panel-label="условные обозначения" aria-label="Свернуть условные обозначения">
+                        Условные обозначения
+                    </button>
+                    <div id="legend-panel-body" class="panel-collapse">
+                    <div id="legend-body" class="legend-body">
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-retail"></span>
+                            <span>Торгово-развлекательные объекты</span>
+                        </div>
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-office"></span>
+                            <span>Бизнес-центры и ИТ-парки</span>
+                        </div>
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-commercial"></span>
+                            <span>Коммерческие здания</span>
+                        </div>
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-public"></span>
+                            <span>Госучреждения и объекты культуры</span>
+                        </div>
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-university"></span>
+                            <span>Университеты и наука</span>
+                        </div>
+                        <div class="legend-item building-legend-item">
+                            <span class="swatch swatch-other-building"></span>
+                            <span>Остальные здания области</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="swatch swatch-district"></span>
+                            <span>Районы областей</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="swatch swatch-city-district"></span>
+                            <span>Районы внутри городов</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="swatch swatch-city"></span>
+                            <span>Города областного подчинения</span>
+                        </div>
+                        <div class="legend-hint">
+                            Приблизьте карту и нажмите на здание, чтобы открыть его паспорт и список организаций.
+                        </div>
+                    </div>
+                    </div>
+                </section>
             </nav>
 
             <main class="gis-main" aria-label="Интерактивная карта Беларуси">
@@ -204,55 +254,6 @@
                     </div>
                 </aside>
             </main>
-
-            <section class="map-legend" id="map-legend" aria-label="Обозначения на карте">
-                <button type="button" id="legend-collapse-btn" class="panel-toggle legend-toggle" aria-controls="legend-panel-body" aria-expanded="true" data-panel-label="условные обозначения" aria-label="Свернуть условные обозначения">
-                    Условные обозначения
-                </button>
-                <div id="legend-panel-body" class="panel-collapse">
-                <div id="legend-body" class="legend-body">
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-retail"></span>
-                        <span>Торгово-развлекательные объекты</span>
-                    </div>
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-office"></span>
-                        <span>Бизнес-центры и ИТ-парки</span>
-                    </div>
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-commercial"></span>
-                        <span>Коммерческие здания</span>
-                    </div>
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-public"></span>
-                        <span>Госучреждения и объекты культуры</span>
-                    </div>
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-university"></span>
-                        <span>Университеты и наука</span>
-                    </div>
-                    <div class="legend-item building-legend-item">
-                        <span class="swatch swatch-other-building"></span>
-                        <span>Остальные здания области</span>
-                    </div>
-                    <div class="legend-item">
-                        <span class="swatch swatch-district"></span>
-                        <span>Районы областей</span>
-                    </div>
-                    <div class="legend-item">
-                        <span class="swatch swatch-city-district"></span>
-                        <span>Районы внутри городов</span>
-                    </div>
-                    <div class="legend-item">
-                        <span class="swatch swatch-city"></span>
-                        <span>Города областного подчинения</span>
-                    </div>
-                    <div class="legend-hint">
-                        Приблизьте карту и нажмите на здание, чтобы открыть его паспорт и список организаций.
-                    </div>
-                </div>
-                </div>
-            </section>
         </div>
     </div>
 

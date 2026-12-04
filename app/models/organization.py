@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String
+from sqlalchemy import JSON, BigInteger, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -17,7 +17,7 @@ class Organization(Base):
     __tablename__ = "organizations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    osm_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    osm_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
     building_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("buildings.id", ondelete="CASCADE"), nullable=False, index=True
     )

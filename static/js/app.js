@@ -1160,7 +1160,7 @@ function renderAreaStats(stats, savedAt = null) {
             <div class="area-stat-card"><span>Площадь области</span><strong>${formatAreaKm2(
                 stats.area_km2
             )} км²</strong></div>
-            <div class="area-stat-card"><span>Зданий в БД</span><strong>${formatNumber(
+            <div class="area-stat-card"><span>Здания</span><strong>${formatNumber(
                 stats.buildings_total
             )}</strong></div>
             <div class="area-stat-card"><span>Организаций</span><strong>${formatNumber(

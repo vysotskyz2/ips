@@ -82,6 +82,11 @@ async def _ensure_runtime_columns(conn) -> None:
             )
         except Exception as exc:
             logger.debug("Не удалось добавить address_district: %s", exc)
+        try:
+            await conn.execute(text("ALTER TABLE buildings ALTER COLUMN osm_id TYPE BIGINT;"))
+            await conn.execute(text("ALTER TABLE organizations ALTER COLUMN osm_id TYPE BIGINT;"))
+        except Exception as exc:
+            logger.debug("Не удалось расширить osm_id до BIGINT: %s", exc)
         return
 
     try:

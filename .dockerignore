@@ -2,3 +2,6 @@
 .venv
 data
 **/__pycache__
+cadastral_rb.db
+cadastral_rb.db-wal
+cadastral_rb.db-shm

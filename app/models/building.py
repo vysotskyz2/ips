@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -18,7 +18,7 @@ class Building(Base):
     __tablename__ = "buildings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    osm_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    osm_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
     cadastral_number: Mapped[str] = mapped_column(
         String(64), unique=True, index=True, nullable=False
     )
