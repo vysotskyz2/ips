@@ -187,31 +187,6 @@ body, html {
     color: #34d399;
 }
 
-/* Статистика */
-.stats-bar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.stat-pill {
-    background: var(--bg-panel);
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 12px;
-    white-space: nowrap;
-}
-
-.stat-label {
-    color: var(--text-muted);
-    margin-right: 4px;
-}
-
-.stat-pill strong {
-    color: var(--accent-blue);
-}
-
 /* Панель регионов и слоев */
 .regions-toolbar {
     display: flex;

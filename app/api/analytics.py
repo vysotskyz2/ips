@@ -52,6 +52,12 @@ async def import_area_and_stats(
         stats = await import_area_and_compute_stats(session, payload.geometry)
     except InvalidAreaGeometry as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Не удалось импортировать выделенную область")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Внутренняя ошибка импорта области: {type(exc).__name__}: {exc}",
+        ) from exc
 
     try:
         entry = await save_area_journal_entry(session, payload.geometry, stats)

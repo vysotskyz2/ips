@@ -135,12 +135,12 @@ let areaCursorPoint = null;
 let areaPreviousPitch = 45;
 let areaIgnoreClickUntil = 0;
 let areaImportRequestId = 0;
+let areaImportController = null;
 
 document.addEventListener("DOMContentLoaded", async () => {
     initUIHandlers();
     initSearchGeography();
     if (typeof maplibregl !== "undefined") initMap();
-    await loadHeaderStats();
 });
 
 function initMap() {
@@ -170,6 +170,13 @@ function initMap() {
         offset: 10,
     });
 
+    map.on("error", (event) => {
+        console.error("Ошибка карты MapLibre:", event && event.error ? event.error : event);
+    });
+
+    // События выделения области не должны зависеть от загрузки GeoJSON-слоёв.
+    registerAreaDrawingEvents();
+
     map.getCanvas().addEventListener("mouseleave", () => {
         if (districtPopup) districtPopup.remove();
     });
@@ -192,6 +199,34 @@ function initMap() {
 async function setupCadastralLayers() {
     const origin = window.location.origin;
 
+    // Источник и слои для выделенной пользователем области (прямоугольник/полигон).
+    // Добавляем их до любых сетевых запросов, чтобы рисование не зависело от GeoJSON.
+    map.addSource("area-selection-source", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+    });
+
+    map.addLayer({
+        id: "area-selection-fill",
+        type: "fill",
+        source: "area-selection-source",
+        paint: {
+            "fill-color": "#22d3ee",
+            "fill-opacity": 0.16,
+        },
+    });
+
+    map.addLayer({
+        id: "area-selection-outline",
+        type: "line",
+        source: "area-selection-source",
+        paint: {
+            "line-color": "#22d3ee",
+            "line-width": 2.5,
+            "line-dasharray": [1.5, 1],
+        },
+    });
+
     // 1. Векторный тайловый источник MVT (.pbf) из нашего FastAPI + PostGIS бэкенда
     map.addSource("cadastral-mvt", {
         type: "vector",
@@ -200,10 +235,22 @@ async function setupCadastralLayers() {
         maxzoom: 19,
     });
 
-    // 2. GeoJSON-источники зданий и реальных границ районов РБ
+    // 2. GeoJSON-источники зданий и реальных границ районов РБ.
+    // Ошибка загрузки одного слоя не должна ломать карту и выделение области.
+    const emptyFeatureCollection = { type: "FeatureCollection", features: [] };
+    const loadGeoJSON = async (url) => {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (error) {
+            console.error(`Не удалось загрузить GeoJSON ${url}:`, error);
+            return emptyFeatureCollection;
+        }
+    };
     const [buildingsGeoJSON, districtsGeoJSON] = await Promise.all([
-        fetch("/api/v1/geojson/buildings").then((r) => r.json()),
-        fetch("/api/v1/geojson/districts").then((r) => r.json()),
+        loadGeoJSON("/api/v1/geojson/buildings"),
+        loadGeoJSON("/api/v1/geojson/districts"),
     ]);
 
     map.addSource("belarus-districts-geojson", {
@@ -364,35 +411,6 @@ async function setupCadastralLayers() {
             "fill-extrusion-opacity": 0.55,
         },
     });
-
-    // Источник и слои для выделенной пользователем области (прямоугольник/полигон)
-    map.addSource("area-selection-source", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
-    });
-
-    map.addLayer({
-        id: "area-selection-fill",
-        type: "fill",
-        source: "area-selection-source",
-        paint: {
-            "fill-color": "#22d3ee",
-            "fill-opacity": 0.16,
-        },
-    });
-
-    map.addLayer({
-        id: "area-selection-outline",
-        type: "line",
-        source: "area-selection-source",
-        paint: {
-            "line-color": "#22d3ee",
-            "line-width": 2.5,
-            "line-dasharray": [1.5, 1],
-        },
-    });
-
-    registerAreaDrawingEvents();
 
     // Слой точечных маркеров с числом организаций внутри здания (из MVT векторного тайла)
     map.addLayer({
@@ -711,22 +729,111 @@ function updateAreaPreview() {
     setAreaSelectionGeometry(buildAreaPreviewGeometry());
 }
 
-function normalizedPolygonVertices() {
-    const vertices = [];
-    for (const point of areaPolygonVertices) {
-        const prev = vertices[vertices.length - 1];
-        if (!prev || Math.abs(prev[0] - point[0]) > 1e-10 || Math.abs(prev[1] - point[1]) > 1e-10) {
-            vertices.push(point);
+function sanitizeAreaRing(points) {
+    const epsilon = 1e-9;
+    const cleaned = [];
+    for (const point of points || []) {
+        const lon = Number(point[0]);
+        const lat = Number(point[1]);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        const prev = cleaned[cleaned.length - 1];
+        if (prev && Math.abs(prev[0] - lon) < epsilon && Math.abs(prev[1] - lat) < epsilon) {
+            continue;
+        }
+        cleaned.push([lon, lat]);
+    }
+    if (cleaned.length > 1) {
+        const first = cleaned[0];
+        const last = cleaned[cleaned.length - 1];
+        if (Math.abs(first[0] - last[0]) < epsilon && Math.abs(first[1] - last[1]) < epsilon) {
+            cleaned.pop();
         }
     }
-    if (vertices.length > 1) {
-        const first = vertices[0];
-        const last = vertices[vertices.length - 1];
-        if (Math.abs(first[0] - last[0]) < 1e-10 && Math.abs(first[1] - last[1]) < 1e-10) {
-            vertices.pop();
+    return cleaned;
+}
+
+function orientation(a, b, c) {
+    const value = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(value) < 1e-12) return 0;
+    return value > 0 ? 1 : 2;
+}
+
+function pointOnSegment(a, b, c) {
+    return (
+        b[0] <= Math.max(a[0], c[0]) + 1e-12 &&
+        b[0] >= Math.min(a[0], c[0]) - 1e-12 &&
+        b[1] <= Math.max(a[1], c[1]) + 1e-12 &&
+        b[1] >= Math.min(a[1], c[1]) - 1e-12
+    );
+}
+
+function segmentsIntersect(p1, q1, p2, q2) {
+    const o1 = orientation(p1, q1, p2);
+    const o2 = orientation(p1, q1, q2);
+    const o3 = orientation(p2, q2, p1);
+    const o4 = orientation(p2, q2, q1);
+    if (o1 !== o2 && o3 !== o4) return true;
+    if (o1 === 0 && pointOnSegment(p1, p2, q1)) return true;
+    if (o2 === 0 && pointOnSegment(p1, q2, q1)) return true;
+    if (o3 === 0 && pointOnSegment(p2, p1, q2)) return true;
+    if (o4 === 0 && pointOnSegment(p2, q1, q2)) return true;
+    return false;
+}
+
+function ringSelfIntersects(ring) {
+    const count = ring.length;
+    if (count < 4) return false;
+    for (let i = 0; i < count; i += 1) {
+        const a = ring[i];
+        const b = ring[(i + 1) % count];
+        for (let j = i + 1; j < count; j += 1) {
+            if (j === i || j === (i + 1) % count || (j + 1) % count === i) continue;
+            const c = ring[j];
+            const d = ring[(j + 1) % count];
+            if (segmentsIntersect(a, b, c, d)) return true;
         }
     }
-    return vertices;
+    return false;
+}
+
+function ringArea(ring) {
+    let area = 0;
+    for (let index = 0; index < ring.length; index += 1) {
+        const current = ring[index];
+        const next = ring[(index + 1) % ring.length];
+        area += current[0] * next[1] - next[0] * current[1];
+    }
+    return Math.abs(area) / 2;
+}
+
+function polygonValidationMessage(vertices) {
+    const ring = sanitizeAreaRing(vertices);
+    if (ring.length < 3) {
+        return "Для полигона нужно минимум 3 вершины.";
+    }
+    if (ringSelfIntersects(ring)) {
+        return "Полигон самопересекается. Уберите пересечение линий и попробуйте снова.";
+    }
+    if (ringArea(ring) < 1e-12) {
+        return "Площадь полигона слишком мала. Добавьте вершины, чтобы получилась область.";
+    }
+    return null;
+}
+
+function rectangleIntersectsBelarus(start, end) {
+    const [[minLon, minLat], [maxLon, maxLat]] = BELARUS_BOUNDS;
+    const west = Math.min(start[0], end[0]);
+    const east = Math.max(start[0], end[0]);
+    const south = Math.min(start[1], end[1]);
+    const north = Math.max(start[1], end[1]);
+    return east >= minLon && west <= maxLon && north >= minLat && south <= maxLat;
+}
+
+function abortAreaImport() {
+    if (areaImportController) {
+        areaImportController.abort();
+        areaImportController = null;
+    }
 }
 
 function setAreaModeActive(mode) {
@@ -763,6 +870,7 @@ function restoreAreaMapInteractions() {
 function startAreaDrawing(mode) {
     if (!map || isAreaDrawing) return;
     areaImportRequestId += 1;
+    abortAreaImport();
     isAreaDrawing = true;
     areaDrawMode = mode;
     areaPreviousPitch = map.getPitch();
@@ -792,6 +900,7 @@ function startAreaDrawing(mode) {
 
 function cancelAreaDrawing() {
     areaImportRequestId += 1;
+    abortAreaImport();
     const wasDrawing = isAreaDrawing;
     isAreaDrawing = false;
     areaDrawMode = null;
@@ -829,9 +938,10 @@ function finishAreaDrawing(geometry) {
 }
 
 function finishPolygonDrawing() {
-    const vertices = normalizedPolygonVertices();
-    if (vertices.length < 3) {
-        showAreaHint("Для полигона нужно минимум 3 вершины. Продолжайте кликать по карте.");
+    const vertices = sanitizeAreaRing(areaPolygonVertices);
+    const validationMessage = polygonValidationMessage(vertices);
+    if (validationMessage) {
+        showAreaHint(`${validationMessage} Продолжайте кликать по карте.`);
         return;
     }
     const ring = vertices.map((p) => [p[0], p[1]]);
@@ -871,6 +981,12 @@ function registerAreaDrawingEvents() {
             areaRectEnd = null;
             return;
         }
+        if (!rectangleIntersectsBelarus(areaRectStart, areaRectEnd)) {
+            showAreaHint("Область вне территории Беларуси. Выделите область в пределах карты РБ.");
+            areaRectStart = null;
+            areaRectEnd = null;
+            return;
+        }
         finishAreaDrawing(rectangleAreaGeometry(areaRectStart, areaRectEnd));
     });
 
@@ -905,6 +1021,10 @@ async function runAreaImport(geometry) {
     const body = document.getElementById("area-stats-body");
     const requestId = ++areaImportRequestId;
 
+    abortAreaImport();
+    const controller = new AbortController();
+    areaImportController = controller;
+
     document.getElementById("building-drawer").classList.add("hidden");
     panel.classList.remove("hidden");
     sub.textContent = "Импорт объектов и расчёт статистики...";
@@ -916,12 +1036,14 @@ async function runAreaImport(geometry) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ geometry }),
+            signal: controller.signal,
         });
         if (requestId !== areaImportRequestId) return;
         if (!resp.ok) {
-            let message = "Не удалось выполнить импорт области";
+            const rawBody = await resp.text();
+            let message = rawBody.trim() || resp.statusText || "Не удалось выполнить импорт области";
             try {
-                const errorPayload = await resp.json();
+                const errorPayload = JSON.parse(rawBody);
                 if (errorPayload && errorPayload.detail) {
                     message =
                         typeof errorPayload.detail === "string"
@@ -932,16 +1054,16 @@ async function runAreaImport(geometry) {
                 console.debug("Ответ с ошибкой не является JSON:", err);
             }
             if (requestId !== areaImportRequestId) return;
-            renderAreaError(message);
+            renderAreaError(`HTTP ${resp.status}: ${message}`);
             return;
         }
         const stats = await resp.json();
         if (requestId !== areaImportRequestId) return;
         renderAreaStats(stats);
         await refreshGeoJSONSources();
-        await loadHeaderStats();
         await loadJournalEntries();
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         console.error("Ошибка импорта выделенной области:", err);
         if (requestId === areaImportRequestId) {
             renderAreaError(
@@ -949,6 +1071,7 @@ async function runAreaImport(geometry) {
             );
         }
     } finally {
+        if (areaImportController === controller) areaImportController = null;
         setAreaModeButtonsDisabled(false);
     }
 }
@@ -1115,7 +1238,6 @@ async function inspectBuildingAtCoords(lat, lon, props = {}, geometry = null) {
         const building = await resp.json();
         renderBuildingDrawer(building, false);
         await refreshGeoJSONSources();
-        await loadHeaderStats();
     } catch (err) {
         console.error("Ошибка инспекции здания на карте:", err);
     }
@@ -1317,18 +1439,6 @@ function renderObjectPassport(b) {
     bDl.innerHTML = rows
         .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(String(v))}</dd>`)
         .join("");
-}
-
-async function loadHeaderStats() {
-    try {
-        const resp = await fetch("/api/v1/stats");
-        if (!resp.ok) return;
-        const stats = await resp.json();
-        document.getElementById("stat-buildings").textContent = stats.total_buildings;
-        document.getElementById("stat-orgs").textContent = stats.total_organizations;
-    } catch (e) {
-        console.error("Не удалось загрузить статистику:", e);
-    }
 }
 
 async function loadJournalEntries() {

@@ -215,6 +215,28 @@ async def test_area_import_invalid_geometry_returns_422():
 
 
 @pytest.mark.asyncio
+async def test_area_import_unexpected_error_returns_json_detail(monkeypatch):
+    from app.api import analytics
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(analytics, "import_area_and_compute_stats", boom)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/areas/import-and-stats",
+            json={"geometry": SELECTION},
+        )
+
+    assert resp.status_code == 500
+    body = resp.json()
+    assert "boom" in body["detail"]
+    assert "RuntimeError" in body["detail"]
+
+
+@pytest.mark.asyncio
 async def test_area_journal_saves_and_returns_stats(monkeypatch):
     async def fake_fetch(min_lon, min_lat, max_lon, max_lat):
         return {"buildings": [_inside_building()], "pois": []}

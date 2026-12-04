@@ -232,13 +232,19 @@ class Writer(osmium.SimpleHandler):
 
 def build(pbf, output, egr):
     output.parent.mkdir(parents=True, exist_ok=True)
+    locations = output.parent / f".{output.name}.locations"
+    for stale in output.parent.glob(f"{locations.name}*"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         tmp = Path(temp) / "catalog.sqlite3"
         db = sqlite3.connect(tmp)
         try:
             db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + SCHEMA)
             writer = Writer(db)
-            writer.apply_file(str(pbf), idx=f"sparse_file_array,{temp}/locations")
+            writer.apply_file(str(pbf), idx=f"sparse_file_array,{locations}")
             writer.flush()
             if writer.count == 0:
                 raise ValueError("Дамп не содержит объектов для поискового каталога")
@@ -254,6 +260,10 @@ def build(pbf, output, egr):
         finally:
             db.close()
         tmp.replace(output)
+    try:
+        locations.unlink()
+    except OSError:
+        pass
     print(f"Готово: {writer.count:,} объектов в {output}", flush=True)
 
 

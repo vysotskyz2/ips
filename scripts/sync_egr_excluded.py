@@ -18,19 +18,13 @@ async def main() -> None:
         pass
 
     parser = argparse.ArgumentParser(
-        description="Синхронизация исключённых из ЕГР субъектов и их последних адресов"
+        description="Синхронизация исключённых из ЕГР субъектов (только с полным адресом)"
     )
-    parser.add_argument("--from-year", type=int, default=1990)
-    parser.add_argument("--to-year", type=int, default=2026)
-    args = parser.parse_args()
+    parser.parse_args()
 
     await init_db()
     async with AsyncSessionLocal() as session:
-        added, updated = await sync_egr_excluded_addresses(
-            session,
-            from_year=args.from_year,
-            to_year=args.to_year,
-        )
+        added, updated = await sync_egr_excluded_addresses(session)
     print(
         f"Синхронизация исключённых из ЕГР завершена:\n"
         f"  - Добавлено: {added}\n"

@@ -472,8 +472,18 @@ async def _upsert_area_objects(
                 max_lat=max(point[1] for point in ring),
                 geometry_geojson=_osm_body_geojson(ring),
             )
-            session.add(building)
-            await session.flush()
+            try:
+                async with session.begin_nested():
+                    session.add(building)
+                    await session.flush()
+            except Exception as exc:
+                logger.warning(
+                    "Пропущено здание OSM %s: не удалось сохранить (%s: %s)",
+                    osm_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                continue
             existing_by_osm[osm_id] = building
             counters.buildings_added += 1
         else:
