@@ -63,3 +63,4 @@ class AreaJournalEntrySummary(BaseModel):
 
 class AreaJournalEntryDetail(AreaJournalEntrySummary):
     stats: AreaImportResponse
+    building_ids: list[int] = Field(default_factory=list)

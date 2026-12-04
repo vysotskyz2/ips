@@ -15,6 +15,7 @@ from app.schemas.analytics import (
 from app.services.area_import_service import (
     InvalidAreaGeometry,
     delete_area_journal_entry,
+    get_area_building_ids,
     get_area_journal_entry,
     import_area_and_compute_stats,
     list_area_journal_entries,
@@ -98,6 +99,7 @@ async def get_journal_entry(
     return AreaJournalEntryDetail(
         **summary.model_dump(),
         stats=AreaImportResponse.model_validate(entry.stats_json),
+        building_ids=await get_area_building_ids(session, entry.geometry_json),
     )
 
 

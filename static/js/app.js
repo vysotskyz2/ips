@@ -5,6 +5,20 @@ const BELARUS_BOUNDS = [
     [33.1, 56.3], // Северо-Восток РБ
 ];
 
+const NEUTRAL_BUILDING_COLOR = "#a9a8a4";
+const NO_BUILDINGS_FILTER = ["==", ["get", "id"], -1];
+const BUILDING_FOOTPRINT_LAYERS = ["cadastral-buildings-footprint", "journal-buildings-footprint"];
+const BUILDING_INTERACTIVE_LAYERS = [...BUILDING_FOOTPRINT_LAYERS, "cadastral-markers-circle"];
+const AREA_BUILDING_COLORS = [
+    "match", ["get", "building_type"],
+    "retail", "#f59e0b",
+    "office", "#0ea5e9",
+    "commercial", "#06b6d4",
+    "public", "#ec4899",
+    "university", "#a855f7",
+    "#3b82f6",
+];
+
 const BUILDING_TYPE_LABELS = {
     yes: "Здание",
     true: "Здание",
@@ -125,6 +139,10 @@ let isDistrictsVisible = true;
 let hoverPopup = null;
 let districtPopup = null;
 let journalEntries = [];
+let activeJournalEntry = null;
+let journalEntryRequestId = 0;
+let buildingDetailZoom = 15;
+let buildingFeatures = [];
 
 let isAreaDrawing = false;
 let areaDrawMode = null;
@@ -157,6 +175,7 @@ function initMap() {
 
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: "metric" }), "bottom-right");
+    new ResizeObserver(() => map.resize()).observe(map.getContainer());
 
     hoverPopup = new maplibregl.Popup({
         closeButton: false,
@@ -197,7 +216,14 @@ function initMap() {
 }
 
 async function setupCadastralLayers() {
-    const origin = window.location.origin;
+    const basemapBuildings = map.getStyle().layers.filter(
+        (layer) => layer["source-layer"] === "building"
+    );
+    const basemapBuildingLayer = basemapBuildings[0]?.id;
+    const detailZooms = basemapBuildings
+        .filter((layer) => layer.type === "fill" || layer.type === "fill-extrusion")
+        .map((layer) => layer.minzoom ?? 0);
+    if (detailZooms.length) buildingDetailZoom = Math.min(...detailZooms);
 
     // Источник и слои для выделенной пользователем области (прямоугольник/полигон).
     // Добавляем их до любых сетевых запросов, чтобы рисование не зависело от GeoJSON.
@@ -214,7 +240,7 @@ async function setupCadastralLayers() {
             "fill-color": "#22d3ee",
             "fill-opacity": 0.16,
         },
-    });
+    }, basemapBuildingLayer);
 
     map.addLayer({
         id: "area-selection-outline",
@@ -227,15 +253,7 @@ async function setupCadastralLayers() {
         },
     });
 
-    // 1. Векторный тайловый источник MVT (.pbf) из нашего FastAPI + PostGIS бэкенда
-    map.addSource("cadastral-mvt", {
-        type: "vector",
-        tiles: [`${origin}/api/v1/tiles/cadastral/{z}/{x}/{y}.pbf`],
-        minzoom: 5,
-        maxzoom: 19,
-    });
-
-    // 2. GeoJSON-источники зданий и реальных границ районов РБ.
+    // GeoJSON-источники зданий и реальных границ районов РБ.
     // Ошибка загрузки одного слоя не должна ломать карту и выделение области.
     const emptyFeatureCollection = { type: "FeatureCollection", features: [] };
     const loadGeoJSON = async (url) => {
@@ -252,6 +270,7 @@ async function setupCadastralLayers() {
         loadGeoJSON("/api/v1/geojson/buildings"),
         loadGeoJSON("/api/v1/geojson/districts"),
     ]);
+    buildingFeatures = buildingsGeoJSON.features;
 
     map.addSource("belarus-districts-geojson", {
         type: "geojson",
@@ -268,6 +287,11 @@ async function setupCadastralLayers() {
         data: { type: "FeatureCollection", features: [] },
     });
 
+    map.addSource("journal-building-markers", {
+        type: "geojson",
+        data: emptyFeatureCollection,
+    });
+
     // Города областного подчинения — fallback там, где нет внутренних районов
     map.addLayer({
         id: "belarus-cities-fill",
@@ -279,20 +303,19 @@ async function setupCadastralLayers() {
             "fill-opacity": 0.14,
             "fill-antialias": false,
         },
-    });
+    }, basemapBuildingLayer);
 
     map.addLayer({
         id: "belarus-cities-outline",
         type: "line",
         source: "belarus-districts-geojson",
         filter: ["==", ["get", "kind"], "city_fallback"],
+        layout: { "line-join": "round", "line-cap": "round" },
         paint: {
             "line-color": "#64748b",
             "line-width": 1.4,
             "line-dasharray": [4, 3],
             "line-opacity": 0.8,
-            "line-join": "round",
-            "line-cap": "round",
             "line-blur": 0,
         },
     });
@@ -308,19 +331,18 @@ async function setupCadastralLayers() {
             "fill-opacity": 0.18,
             "fill-antialias": false,
         },
-    });
+    }, basemapBuildingLayer);
 
     map.addLayer({
         id: "belarus-rayons-outline",
         type: "line",
         source: "belarus-districts-geojson",
         filter: ["==", ["get", "kind"], "district"],
+        layout: { "line-join": "round", "line-cap": "round" },
         paint: {
             "line-color": "#94a3b8",
             "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.2, 12, 2.2],
             "line-opacity": 0.9,
-            "line-join": "round",
-            "line-cap": "round",
             "line-blur": 0,
         },
     });
@@ -336,50 +358,46 @@ async function setupCadastralLayers() {
             "fill-opacity": 0.24,
             "fill-antialias": false,
         },
-    });
+    }, basemapBuildingLayer);
 
     map.addLayer({
         id: "belarus-city-districts-outline",
         type: "line",
         source: "belarus-districts-geojson",
         filter: ["==", ["get", "kind"], "city_district"],
+        layout: { "line-join": "round", "line-cap": "round" },
         paint: {
             "line-color": "#f59e0b",
             "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.8, 14, 3.0],
             "line-opacity": 0.95,
-            "line-join": "round",
-            "line-cap": "round",
             "line-blur": 0,
         },
     });
 
     // Плоский 2D-слой контуров зданий для точного определения клика по основанию здания (без искажений 3D-экструзии)
-    map.addLayer({
+    const buildingFootprint = {
         id: "cadastral-buildings-footprint",
         type: "fill",
         source: "cadastral-buildings-geojson",
-        paint: {
-            "fill-color": "#0ea5e9",
-            "fill-opacity": 0.02,
-        },
+        minzoom: buildingDetailZoom,
+        paint: { "fill-opacity": 0 },
+    };
+    map.addLayer(buildingFootprint);
+    map.addLayer({
+        ...buildingFootprint,
+        id: "journal-buildings-footprint",
+        minzoom: 0,
+        filter: NO_BUILDINGS_FILTER,
     });
 
     // Слой 3D/2D кадастровых зданий из нашей БД
-    map.addLayer({
+    const buildingExtrusion = {
         id: "cadastral-buildings-3d",
         type: "fill-extrusion",
         source: "cadastral-buildings-geojson",
+        minzoom: buildingDetailZoom,
         paint: {
-            "fill-extrusion-color": [
-                "match",
-                ["get", "building_type"],
-                "retail", "#f59e0b",
-                "office", "#0ea5e9",
-                "commercial", "#06b6d4",
-                "public", "#ec4899",
-                "university", "#a855f7",
-                "#3b82f6",
-            ],
+            "fill-extrusion-color": NEUTRAL_BUILDING_COLOR,
             "fill-extrusion-height": [
                 "*",
                 ["coalesce", ["get", "floors"], 3],
@@ -388,6 +406,14 @@ async function setupCadastralLayers() {
             "fill-extrusion-base": 0,
             "fill-extrusion-opacity": 0.88,
         },
+    };
+    map.addLayer(buildingExtrusion);
+    map.addLayer({
+        ...buildingExtrusion,
+        id: "journal-buildings-3d",
+        minzoom: 0,
+        filter: NO_BUILDINGS_FILTER,
+        paint: { ...buildingExtrusion.paint, "fill-extrusion-color": AREA_BUILDING_COLORS },
     });
 
     // Контур выбранного пользователем здания
@@ -395,40 +421,28 @@ async function setupCadastralLayers() {
         id: "selected-building-highlight",
         type: "line",
         source: "selected-building-source",
+        minzoom: buildingDetailZoom,
         paint: {
-            "line-color": "#38bdf8",
-            "line-width": 4,
+            "line-color": "#404040",
+            "line-width": 2.5,
         },
     });
 
-    map.addLayer({
-        id: "selected-building-extrusion",
-        type: "fill-extrusion",
-        source: "selected-building-source",
-        paint: {
-            "fill-extrusion-color": "#38bdf8",
-            "fill-extrusion-height": 22,
-            "fill-extrusion-opacity": 0.55,
-        },
-    });
-
-    // Слой точечных маркеров с числом организаций внутри здания (из MVT векторного тайла)
+    // На обзорном масштабе контур небольшого здания может быть меньше пикселя.
+    // Точки сохраняют видимость каждого здания открытой области.
     map.addLayer({
         id: "cadastral-markers-circle",
         type: "circle",
-        source: "cadastral-mvt",
-        "source-layer": "building_markers",
-        maxzoom: 16.2,
+        source: "journal-building-markers",
+        maxzoom: buildingDetailZoom,
         paint: {
             "circle-radius": [
                 "interpolate", ["linear"], ["zoom"],
-                6, 5,
-                12, 9,
-                15, 10,
-                16, 7,
+                5, 2,
+                12, 5,
             ],
-            "circle-color": "#0ea5e9",
-            "circle-stroke-width": 1.5,
+            "circle-color": AREA_BUILDING_COLORS,
+            "circle-stroke-width": 0.6,
             "circle-stroke-color": "#ffffff",
         },
     });
@@ -436,9 +450,9 @@ async function setupCadastralLayers() {
     map.addLayer({
         id: "cadastral-markers-count",
         type: "symbol",
-        source: "cadastral-mvt",
-        "source-layer": "building_markers",
-        maxzoom: 16.2,
+        source: "journal-building-markers",
+        minzoom: Math.max(0, Math.min(11, buildingDetailZoom - 1)),
+        maxzoom: buildingDetailZoom,
         layout: {
             "text-field": ["to-string", ["get", "org_count"]],
             "text-size": 10,
@@ -448,6 +462,7 @@ async function setupCadastralLayers() {
             "text-color": "#ffffff",
         },
     });
+    updateJournalBuildingLayers();
 
     // Подписи районов — выше зданий и маркеров
     map.addLayer({
@@ -528,7 +543,7 @@ async function setupCadastralLayers() {
         }
         if (!districtPopup) return;
         const buildingHit = map.queryRenderedFeatures(e.point, {
-            layers: ["cadastral-buildings-footprint", "cadastral-markers-circle"],
+            layers: BUILDING_INTERACTIVE_LAYERS,
         });
         if (buildingHit.length > 0) {
             districtPopup.remove();
@@ -564,8 +579,7 @@ async function setupCadastralLayers() {
     });
 
     // Наведение курсора на кадастровые здания
-    const interactiveLayers = ["cadastral-buildings-footprint", "cadastral-markers-circle"];
-    interactiveLayers.forEach((layerId) => {
+    BUILDING_INTERACTIVE_LAYERS.forEach((layerId) => {
         map.on("mouseenter", layerId, (e) => {
             if (isAreaDrawing) return;
             map.getCanvas().style.cursor = "pointer";
@@ -596,13 +610,14 @@ async function setupCadastralLayers() {
 
     // Универсальный клик по карте:
     // 1) Сначала проверяем точное попадание клика в 2D-основание зарегистрированного здания
-    // 2) Только на обзорных масштабах (< 15) проверяем клик по точечному маркеру
+    // 2) На обзорном масштабе доступны маркеры открытой области
     // 3) Если кликнули по ЛЮБОМУ другому зданию на карте Беларуси — инспектируем его точно по координатам клика!
     map.on("click", async (e) => {
         if (isAreaDrawing || Date.now() < areaIgnoreClickUntil) return;
         const clickLon = e.lngLat.lng;
         const clickLat = e.lngLat.lat;
-        if (catalogSearch.ready) {
+        const detailedZoom = map.getZoom() >= buildingDetailZoom;
+        if (detailedZoom && catalogSearch.ready) {
             const detail = await fetchCatalogDetail(`by-coords?lat=${clickLat}&lon=${clickLon}`);
             if (detail) {
                 renderBuildingDrawer(detail, false);
@@ -611,7 +626,7 @@ async function setupCadastralLayers() {
         }
 
         const hitFootprints = map.queryRenderedFeatures(e.point, {
-            layers: ["cadastral-buildings-footprint"],
+            layers: BUILDING_FOOTPRINT_LAYERS,
         });
 
         // Ищем здание, внутри полигона которого реально находится точка клика (clickLon, clickLat)
@@ -624,14 +639,14 @@ async function setupCadastralLayers() {
             return;
         }
 
-        if (map.getZoom() < 15.2) {
+        if (!detailedZoom) {
             const hitMarkers = map.queryRenderedFeatures(e.point, {
                 layers: ["cadastral-markers-circle"],
             });
             if (hitMarkers.length > 0 && hitMarkers[0].properties.id) {
                 await selectBuildingById(hitMarkers[0].properties.id, true);
-                return;
             }
+            return;
         }
 
         // Проверяем векторный слой зданий базовой карты (OpenFreeMap) СТРОГО по вхождению точки клика в полигон здания.
@@ -838,7 +853,9 @@ function abortAreaImport() {
 
 function setAreaModeActive(mode) {
     document.querySelectorAll("[data-area-mode]").forEach((btn) => {
-        btn.classList.toggle("active", Boolean(mode) && btn.dataset.areaMode === mode);
+        const active = btn.dataset.areaMode === mode;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", String(active));
     });
 }
 
@@ -869,6 +886,7 @@ function restoreAreaMapInteractions() {
 
 function startAreaDrawing(mode) {
     if (!map || isAreaDrawing) return;
+    clearJournalArea();
     areaImportRequestId += 1;
     abortAreaImport();
     isAreaDrawing = true;
@@ -899,6 +917,7 @@ function startAreaDrawing(mode) {
 }
 
 function cancelAreaDrawing() {
+    clearJournalArea();
     areaImportRequestId += 1;
     abortAreaImport();
     const wasDrawing = isAreaDrawing;
@@ -1026,6 +1045,7 @@ async function runAreaImport(geometry) {
     areaImportController = controller;
 
     document.getElementById("building-drawer").classList.add("hidden");
+    document.getElementById("journal-panel").classList.remove("journal-in-front");
     panel.classList.remove("hidden");
     sub.textContent = "Импорт объектов и расчёт статистики...";
     body.innerHTML = '<div class="area-stats-loading">Загрузка данных OpenStreetMap и ЕГР РБ...</div>';
@@ -1077,6 +1097,7 @@ async function runAreaImport(geometry) {
 }
 
 function renderAreaError(message) {
+    document.getElementById("journal-panel").classList.remove("journal-in-front");
     document.getElementById("area-stats-panel").classList.remove("hidden");
     document.getElementById("area-stats-sub").textContent = "Ошибка импорта";
     document.getElementById("area-stats-body").innerHTML =
@@ -1248,13 +1269,18 @@ async function refreshGeoJSONSources() {
     try {
         const buildingsGeoJSON = await fetch("/api/v1/geojson/buildings").then((r) => r.json());
         const bSrc = map.getSource("cadastral-buildings-geojson");
-        if (bSrc) bSrc.setData(buildingsGeoJSON);
+        if (bSrc && Array.isArray(buildingsGeoJSON.features)) {
+            buildingFeatures = buildingsGeoJSON.features;
+            bSrc.setData(buildingsGeoJSON);
+            if (activeJournalEntry) updateJournalBuildingLayers();
+        }
     } catch (e) {
         console.debug("Обновление слоев пропущено:", e);
     }
 }
 
 function renderBuildingDrawer(building, shouldFly = true) {
+    clearJournalArea();
     currentBuilding = building;
     selectedCategoryFilter = "ALL";
     document.getElementById("inner-org-search").value = "";
@@ -1263,6 +1289,7 @@ function renderBuildingDrawer(building, shouldFly = true) {
     if (areaPanel) areaPanel.classList.add("hidden");
 
     const drawer = document.getElementById("building-drawer");
+    document.getElementById("journal-panel").classList.remove("journal-in-front");
     drawer.classList.remove("hidden");
 
     // Подсветка выбранного полигона здания на карте
@@ -1363,7 +1390,7 @@ function renderOrganizationsList() {
 
     if (orgs.length === 0) {
         listEl.innerHTML = `
-            <div style="text-align:center; padding: 28px 12px; color: var(--text-muted); font-size: 13px;">
+            <div class="org-empty">
                 Организации по заданному фильтру не найдены.
             </div>
         `;
@@ -1380,10 +1407,10 @@ function renderOrganizationsList() {
         const egrStatus = (org.metadata_json && org.metadata_json.status) || "";
         const isExcluded = /исключ|прекращ|ликвид/i.test(egrStatus);
         const sourceTagHtml = isEgr
-            ? `<span style="color:${isExcluded ? "#f97316" : "#34d399"}; font-size:10.5px; font-weight:600;">${isExcluded ? "✕" : "✓"} ЕГР РБ: ${escapeHtml(
+            ? `<span class="org-source org-source-egr${isExcluded ? " org-source-excluded" : ""}">${isExcluded ? "✕" : "✓"} ЕГР РБ: ${escapeHtml(
                   egrStatus || "статус не указан"
               )}</span>`
-            : `<span style="color:#94a3b8; font-size:10.5px;">OSM РБ</span>`;
+            : '<span class="org-source">OSM РБ</span>';
         const websiteHtml = org.website
             ? `<a href="${escapeHtml(org.website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(
                   org.website.replace(/^https?:\/\//, "")
@@ -1401,7 +1428,7 @@ function renderOrganizationsList() {
                 <div class="org-name">${escapeHtml(org.name)}</div>
                 <span class="org-floor-badge">${escapeHtml(floorRoom)}</span>
             </div>
-            <div class="org-cat-line" style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="org-cat-line">
                 <span>${escapeHtml(org.category)}</span>
                 ${sourceTagHtml}
             </div>
@@ -1471,14 +1498,14 @@ function renderJournalList() {
         const card = document.createElement("div");
         card.className = "journal-card";
         card.innerHTML = `
-            <div class="journal-card-title">${escapeHtml(formatDateTime(entry.created_at))}</div>
+            <div class="journal-card-actions">
+                <button type="button" class="journal-card-title" title="Открыть сохранённую область">${escapeHtml(formatDateTime(entry.created_at))}</button>
+                <button type="button" class="journal-delete-btn">Удалить</button>
+            </div>
             <div class="journal-card-meta">
                 <span>Площадь: <strong>${formatAreaKm2(entry.area_km2)} км²</strong></span>
                 <span>Зданий: <strong>${formatNumber(entry.buildings_total)}</strong></span>
                 <span>Орг.: <strong>${formatNumber(entry.organizations_total)}</strong></span>
-            </div>
-            <div class="journal-card-actions">
-                <button type="button" class="journal-delete-btn">Удалить</button>
             </div>
         `;
         card.addEventListener("click", () => {
@@ -1494,13 +1521,21 @@ function renderJournalList() {
 
 async function openJournalEntry(entryId) {
     if (isAreaDrawing) cancelAreaDrawing();
+    const requestId = ++journalEntryRequestId;
+    areaImportRequestId += 1;
+    abortAreaImport();
     try {
         const resp = await fetch(`/api/v1/areas/journal/${entryId}`);
         if (!resp.ok) return;
         const entry = await resp.json();
+        if (requestId !== journalEntryRequestId) return;
 
+        activeJournalEntry = entry;
+        updateJournalBuildingLayers();
+        map?.getSource("selected-building-source")?.setData({ type: "FeatureCollection", features: [] });
         document.getElementById("building-drawer").classList.add("hidden");
         document.getElementById("cancel-area-btn").classList.add("hidden");
+        document.getElementById("journal-panel").classList.remove("journal-in-front");
         document.getElementById("area-stats-panel").classList.remove("hidden");
         setAreaModeActive(null);
         setAreaSelectionGeometry(entry.geometry);
@@ -1511,11 +1546,56 @@ async function openJournalEntry(entryId) {
     }
 }
 
+function updateJournalBuildingLayers() {
+    const buildingIds = activeJournalEntry?.building_ids ?? [];
+    document.getElementById("app-layout").classList.toggle("saved-area-active", buildingIds.length > 0);
+    if (!map?.getLayer("journal-buildings-3d")) return;
+
+    const savedFilter = buildingIds.length
+        ? ["match", ["get", "id"], buildingIds, true, false]
+        : NO_BUILDINGS_FILTER;
+    for (const layer of ["journal-buildings-3d", "journal-buildings-footprint"]) {
+        map.setFilter(layer, savedFilter);
+    }
+    for (const layer of ["cadastral-buildings-3d", "cadastral-buildings-footprint"]) {
+        map.setFilter(layer, ["!", savedFilter]);
+    }
+
+    const savedIds = new Set(buildingIds);
+    const markers = buildingFeatures
+        .filter(({ properties }) =>
+            savedIds.has(properties.id) &&
+            Number.isFinite(properties.center_lon) &&
+            Number.isFinite(properties.center_lat)
+        )
+        .map(({ properties }) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [properties.center_lon, properties.center_lat] },
+            properties,
+        }));
+    map.getSource("journal-building-markers").setData({
+        type: "FeatureCollection",
+        features: markers,
+    });
+}
+
+function clearJournalArea() {
+    journalEntryRequestId += 1;
+    if (!activeJournalEntry) return;
+    activeJournalEntry = null;
+    updateJournalBuildingLayers();
+    setAreaSelectionGeometry(null);
+}
+
 async function deleteJournalEntry(entryId) {
     if (!window.confirm("Удалить сохранённую область из журнала?")) return;
     try {
         const resp = await fetch(`/api/v1/areas/journal/${entryId}`, { method: "DELETE" });
         if (!resp.ok) return;
+        if (activeJournalEntry?.id === entryId) {
+            document.getElementById("area-stats-panel").classList.add("hidden");
+            clearJournalArea();
+        }
         await loadJournalEntries();
     } catch (e) {
         console.error("Не удалось удалить запись журнала:", e);
@@ -1565,11 +1645,34 @@ function formatDateTime(value) {
 }
 
 function initUIHandlers() {
+    const compactLegend = window.matchMedia("(max-width: 900px), (max-height: 640px)").matches;
+    document.querySelectorAll("[data-panel-label]").forEach((button) => {
+        const body = document.getElementById(button.getAttribute("aria-controls"));
+        const setExpanded = (expanded) => {
+            button.setAttribute("aria-expanded", String(expanded));
+            const label = `${expanded ? "Свернуть" : "Развернуть"} ${button.dataset.panelLabel}`;
+            button.setAttribute("aria-label", label);
+            button.title = label;
+            body.classList.toggle("is-collapsed", !expanded);
+            body.inert = !expanded;
+        };
+        setExpanded(button.id !== "legend-collapse-btn" || !compactLegend);
+        button.addEventListener("click", () => {
+            setExpanded(button.getAttribute("aria-expanded") === "false");
+        });
+    });
+
     // Быстрый перелет по областным центрам Беларуси
-    document.querySelectorAll(".city-btn").forEach((btn) => {
+    const cityButtons = document.querySelectorAll(".city-btn");
+    cityButtons.forEach((btn) => {
         btn.addEventListener("click", () => {
-            document.querySelectorAll(".city-btn").forEach((b) => b.classList.remove("active"));
-            btn.classList.add("active");
+            if (activeJournalEntry) document.getElementById("area-stats-panel").classList.add("hidden");
+            clearJournalArea();
+            cityButtons.forEach((button) => {
+                button.classList.toggle("active", button === btn);
+                if (button === btn) button.setAttribute("aria-current", "true");
+                else button.removeAttribute("aria-current");
+            });
 
             const lat = parseFloat(btn.dataset.lat);
             const lon = parseFloat(btn.dataset.lon);
@@ -1592,6 +1695,7 @@ function initUIHandlers() {
     btn3d.addEventListener("click", () => {
         is3DEnabled = !is3DEnabled;
         btn3d.classList.toggle("active", is3DEnabled);
+        btn3d.setAttribute("aria-pressed", String(is3DEnabled));
         if (map) {
             map.easeTo({ pitch: is3DEnabled ? 48 : 0, duration: 600 });
         }
@@ -1602,6 +1706,7 @@ function initUIHandlers() {
     btnDistricts.addEventListener("click", () => {
         isDistrictsVisible = !isDistrictsVisible;
         btnDistricts.classList.toggle("active", isDistrictsVisible);
+        btnDistricts.setAttribute("aria-pressed", String(isDistrictsVisible));
         const vis = isDistrictsVisible ? "visible" : "none";
         if (map) {
             [
@@ -1629,13 +1734,17 @@ function initUIHandlers() {
     const btnJournal = document.getElementById("toggle-journal-btn");
     btnJournal.addEventListener("click", async () => {
         const isHidden = journalPanel.classList.toggle("hidden");
+        journalPanel.classList.toggle("journal-in-front", !isHidden);
         btnJournal.classList.toggle("active", !isHidden);
+        btnJournal.setAttribute("aria-expanded", String(!isHidden));
         if (!isHidden) await loadJournalEntries();
     });
 
     document.getElementById("close-journal-btn").addEventListener("click", () => {
         journalPanel.classList.add("hidden");
+        journalPanel.classList.remove("journal-in-front");
         btnJournal.classList.remove("active");
+        btnJournal.setAttribute("aria-expanded", "false");
     });
 
     // Выделение области и аналитика
@@ -1668,14 +1777,18 @@ function initUIHandlers() {
     });
 
     // Переключение вкладок внутри карточки здания
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
+    const tabButtons = document.querySelectorAll(".tab-btn");
+    tabButtons.forEach((btn) => {
         btn.addEventListener("click", () => {
-            document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+            tabButtons.forEach((button) => {
+                const active = button === btn;
+                button.classList.toggle("active", active);
+                button.setAttribute("aria-pressed", String(active));
+            });
             document.querySelectorAll(".tab-content").forEach((c) => {
                 c.classList.add("hidden");
                 c.classList.remove("active");
             });
-            btn.classList.add("active");
             const target = document.getElementById(btn.dataset.tab);
             target.classList.remove("hidden");
             target.classList.add("active");
@@ -1685,13 +1798,6 @@ function initUIHandlers() {
     // Фильтр организаций внутри открытого здания
     document.getElementById("inner-org-search").addEventListener("input", () => {
         renderOrganizationsList();
-    });
-
-    // Сворачивание легенды
-    document.getElementById("legend-collapse-btn").addEventListener("click", () => {
-        const body = document.getElementById("legend-body");
-        const isHidden = body.classList.toggle("hidden");
-        document.getElementById("legend-collapse-btn").textContent = isHidden ? "+" : "–";
     });
 
     // Глобальный поиск по кадастровому номеру, адресу и организациям

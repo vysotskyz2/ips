@@ -33,7 +33,8 @@ async def test_index_html_served():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/")
         assert resp.status_code == 200
-        assert "Геоинформационная система кадастрового мониторинга" in resp.text
+        assert 'id="map"' in resp.text
+        assert 'aria-controls="tools-panel-body"' in resp.text
 
 
 @pytest.mark.asyncio

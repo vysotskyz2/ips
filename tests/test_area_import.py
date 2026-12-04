@@ -267,6 +267,12 @@ async def test_area_journal_saves_and_returns_stats(monkeypatch):
         detail = detail_resp.json()
         assert detail["stats"]["buildings_total"] >= 1
         assert detail["stats"]["area_km2"] > 0
+        async with AsyncSessionLocal() as session:
+            inside_id = await session.scalar(
+                select(Building.id).where(Building.osm_id == BUILDING_INSIDE_ID)
+            )
+        assert inside_id in detail["building_ids"]
+        assert len(detail["building_ids"]) == detail["stats"]["buildings_total"]
 
         delete_resp = await client.delete(f"/api/v1/areas/journal/{entry_id}")
         assert delete_resp.status_code == 204
